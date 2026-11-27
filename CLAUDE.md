@@ -71,6 +71,8 @@ cmd/bot            main(): config → the mode's handler → bot.Serve → exit 
 - **`internal/awsapi`** — `Sign` (tested against AWS's published `get-vanilla` vector) and the two
   DynamoDB operations the records need.
 - **`internal/config`** — the only place that reads the environment, per mode.
+- **`internal/passkana`** — loads the announcer's token from the vault (see Deployment). `Parameters`
+  and every `Error` redact themselves; `TestNothingPrintsTheToken` is the guard.
 
 ### Conventions that matter
 
@@ -177,23 +179,40 @@ Adding a recipient (new maintainer or deploy host) means editing `.sops.yaml` an
 
 ## Deployment
 
-`.github/workflows/release.yml` builds and pushes to the private Amazon ECR repository
-`cnayp-discord-bot` (`us-east-1`) on pushes to `main` (`:edge`, `:sha-<short>`) and on `v*` tags
-(semver + `:latest`). The image is a static `CGO_ENABLED=0` binary on `distroless/static`, running
-as `nonroot`, with the Lambda Web Adapter as an extension (it is statically linked too). **Only a
-`v*` tag deploys**: it points both functions at the pushed digest (Terraform ignores `image_uri`,
-personal-infra G48), builds with `provenance: false` / `sbom: false` because Lambda refuses an image
-index (G49), then invokes the announcer with `{"action":"register-commands"}`.
+**Only a `v*` tag pushes or deploys anything.** `ci.yml` tests main and pull requests and builds the
+image without pushing it, with no AWS credential. `.github/workflows/release.yml` runs on `v*` tags in
+four jobs:
+- **`test`:** `go vet` and the tests, with no AWS token.
+- **`image`:** pushes the version tag alone to the private Amazon ECR repository `cnayp-discord-bot`
+  (`us-east-1`). It waits for ECR's basic scan of that digest and stops on any critical or high finding.
+- **`deploy`:** points both functions at the scanned digest and checks that each resolved it (Terraform
+  ignores `image_uri`, personal-infra G48). It then invokes the announcer with
+  `{"action":"register-commands"}`.
+- **`latest`:** moves `:latest` to the digest.
+
+The image is a static `CGO_ENABLED=0` binary on `distroless/static`, running as `nonroot`, with the
+Lambda Web Adapter as an extension (it is statically linked too). It builds with `provenance: false`
+and `sbom: false`, because Lambda refuses an image index (G49). Actions are pinned to the commit of
+their release.
 
 - **It assumes `github-actions-ecr-push-cnayp-discord-bot` over OIDC via the secret
-  `AWS_ECR_PUSH_ROLE_ARN`** — a different role and secret from `site.yml`'s `AWS_ROLE_ARN`. Never
-  point both workflows at one role: one role, one repository, one resource. The ECR repository, the
-  two functions, the state table, the schedule and the role are all Terraform in `personal-infra`.
+  `AWS_ECR_PUSH_ROLE_ARN`.** The role's trust admits `refs/tags/v*` alone, so main can build but can
+  neither replace a function nor invoke the announcer. It is a different role and secret from
+  `site.yml`'s `AWS_ROLE_ARN`. Never point both workflows at one role: one role, one repository, one
+  resource. The ECR repository, the two functions, the state table, the schedule and the role are all
+  Terraform in `personal-infra`.
 - **Never hard-code the registry host** (`<account>.dkr.ecr.us-east-1.amazonaws.com`). The
   workflow takes it from `amazon-ecr-login`'s `registry` output.
-- **The token is to come from `passkana`**, the owner's vault (personal-infra §5.23). Its client is
-  not integrated yet, so on Lambda the announcer refuses to start without `DISCORD_TOKEN`, and the
-  release's command registration fails until it is. The interactions function needs no secret.
+- **The announcer loads its token from `passkana`**, the owner's vault (personal-infra §5.23), through
+  `internal/passkana`. It is a Go port of passkana's Rust `vault-client`:
+  - **The request:** one SigV4-signed `GET /v1/apps/cnayp_discord_bot/params` to the vault's Function
+    URL (service `lambda`), with the execution role's credentials.
+  - **The bounds:** at most three attempts, each within 2 s, all within 7 s, retried exactly as
+    vault-client retries.
+  - **The profile:** on Lambda `PASSKANA_PROFILE` must be `prod`, and a `DISCORD_TOKEN` in the
+    environment stops the start. Off Lambda the token comes from `sops exec-env`, as before.
+  - **The interactions function needs no secret.** Only the announcer's role is allowed the read, both
+    in IAM and in passkana's own policy.
 
 Two build-file details that bite when the module gains its first dependency:
 

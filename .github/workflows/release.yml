@@ -1,86 +1,100 @@
-name: Release image
+name: Release
 
-# Builds the bot's image, pushes it to the private Amazon ECR repository
-# `cnayp-discord-bot` in us-east-1, and on a v* tag deploys it to the bot's two
-# Lambda functions (personal-infra §5.24):
+# A v* tag releases the bot to its two Lambda functions (personal-infra §5.24):
 #
 #   cnayp_discord_bot             answers interactions (BOT_MODE=interactions)
 #   cnayp_discord_bot_announcer   the scheduled runs   (BOT_MODE=announce)
 #
-# Both run the same image, so both point at the same digest. Terraform leaves
-# image_uri to this workflow (personal-infra G48). After the deploy the
-# announcer, the function that holds the token, is invoked to register the
-# slash commands, so the token never leaves it.
+# Four jobs, and only the three that call AWS get an OIDC token:
 #
-# The job authenticates by assuming the IAM role
-# `github-actions-ecr-push-cnayp-discord-bot` through GitHub's OIDC provider;
-# its trust policy admits only refs/heads/main and refs/tags/v* of this repo. It
-# may push to that one repository, update those two functions and invoke the
-# announcer, and nothing else. No AWS access keys exist on either side.
+#   test       go vet and the tests, with no AWS access at all
+#   image      builds and pushes the version tag, then waits for ECR's scan of
+#              that digest and stops on a critical or high finding
+#   deploy     points both functions at the scanned digest, checks that each
+#              resolved it, and registers the slash commands by invoking the
+#              announcer, the one function that holds the token
+#   latest     moves `latest` to the digest, once it runs
 #
-# The role's ARN is the secret AWS_ECR_PUSH_ROLE_ARN. It is deliberately not
-# site.yml's AWS_ROLE_ARN: that one is a different role, for the legal pages,
-# and the two stay separate — one role, one repository, one resource. Both are
-# provisioned in the personal-infra repo (make output NAME=ecr_push_role_arns).
-#
-# Only a v* tag deploys. Pushes to main publish `:edge` and `:sha-<short>`
-# without touching what the functions run.
+# Every job that calls AWS assumes `github-actions-ecr-push-cnayp-discord-bot`,
+# whose trust admits refs/tags/v* of this repository and nothing else: no push
+# to main, no branch and no pull request can push an image, replace either
+# function or invoke the announcer (personal-infra, "Before N9", item 1). Its
+# ARN is the secret AWS_ECR_PUSH_ROLE_ARN, deliberately not site.yml's
+# AWS_ROLE_ARN. Main only builds the image, without pushing it (ci.yml).
 #
 # The registry host (<account>.dkr.ecr.us-east-1.amazonaws.com) is never
-# written here; it comes from amazon-ecr-login's `registry` output.
+# written here; it comes from amazon-ecr-login's `registry` output. Actions are
+# pinned to the commit of their release.
 on:
   push:
-    branches: [main]
     tags: ['v*']
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 env:
+  AWS_REGION: us-east-1
+  ECR_REPOSITORY: cnayp-discord-bot
   INTERACTIONS_FUNCTION: cnayp_discord_bot
   ANNOUNCER_FUNCTION: cnayp_discord_bot_announcer
 
 jobs:
-  image:
+  test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
 
-      - uses: aws-actions/configure-aws-credentials@v6
+      - run: go vet ./...
+
+      - run: go test -race ./...
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write # to assume the release role
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ secrets.AWS_ECR_PUSH_ROLE_ARN }}
-          aws-region: us-east-1
+          aws-region: ${{ env.AWS_REGION }}
 
       - id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
 
-      # main -> :edge and :sha-<commit>; v1.2.3 -> :1.2.3, :1.2, :latest.
-      - id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: ${{ steps.ecr.outputs.registry }}/cnayp-discord-bot
-          tags: |
-            type=ref,event=branch
-            type=edge,branch=main
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=sha,format=short
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - id: build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          # The version tag alone: `latest` moves once the functions run it.
+          tags: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.ref_name }}
+          labels: |
+            org.opencontainers.image.source=${{ github.event.repository.html_url }}
+            org.opencontainers.image.version=${{ github.ref_name }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           # Lambda refuses an image index: without attestations the push is a
@@ -88,10 +102,38 @@ jobs:
           provenance: false
           sbom: false
 
-      - name: Deploy to both functions
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Gate on ECR's scan of the pushed digest
         env:
-          IMAGE_URI: ${{ steps.ecr.outputs.registry }}/cnayp-discord-bot@${{ steps.build.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          aws ecr wait image-scan-complete --repository-name "$ECR_REPOSITORY" --image-id "imageDigest=$DIGEST"
+          findings="$(aws ecr describe-image-scan-findings --repository-name "$ECR_REPOSITORY" \
+            --image-id "imageDigest=$DIGEST" --no-paginate --output json)"
+          jq -e --arg d "$DIGEST" '.imageId.imageDigest == $d and .imageScanStatus.status == "COMPLETE"' \
+            <<< "$findings" > /dev/null || { echo "::error::ECR did not complete the scan of $DIGEST"; exit 1; }
+          echo "ECR $DIGEST: $(jq -c '.imageScanFindings.findingSeverityCounts // {}' <<< "$findings")"
+          jq -e '(.imageScanFindings.findingSeverityCounts // {}) | ((.CRITICAL // 0) + (.HIGH // 0)) == 0' \
+            <<< "$findings" > /dev/null || { echo "::error::the image has critical or high findings: nothing is deployed"; exit 1; }
+
+  deploy:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write # to assume the release role
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_ECR_PUSH_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+      - name: Deploy the digest to both functions
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+          IMAGE_URI: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}@${{ needs.image.outputs.digest }}
         run: |
           for fn in "$INTERACTIONS_FUNCTION" "$ANNOUNCER_FUNCTION"; do
             aws lambda update-function-code --function-name "$fn" --image-uri "$IMAGE_URI" \
@@ -99,15 +141,42 @@ jobs:
           done
           for fn in "$INTERACTIONS_FUNCTION" "$ANNOUNCER_FUNCTION"; do
             aws lambda wait function-updated --function-name "$fn"
-            aws lambda get-function --function-name "$fn" --query 'Code.ResolvedImageUri' --output text
+            resolved=$(aws lambda get-function --function-name "$fn" --query 'Code.ResolvedImageUri' --output text)
+            echo "$fn runs $resolved"
+            [ "${resolved##*@}" = "$DIGEST" ] || { echo "::error::$fn resolved ${resolved##*@}, not $DIGEST"; exit 1; }
           done
 
       - name: Register the slash commands
-        if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          aws lambda invoke --function-name "$ANNOUNCER_FUNCTION" \
+          result="$RUNNER_TEMP/register.json"
+          error=$(aws lambda invoke --function-name "$ANNOUNCER_FUNCTION" \
             --cli-binary-format raw-in-base64-out --payload '{"action":"register-commands"}' \
-            --query 'FunctionError' --output text result.json
-          cat result.json; echo
+            --query 'FunctionError' --output text "$result")
+          cat "$result"; echo
           # The answer is the handler's JSON: {"registered": n} or {"error": "..."}.
-          grep -q '"registered"' result.json
+          [ "$error" = "None" ] && grep -q '"registered"' "$result"
+
+  latest:
+    needs: [image, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write # to assume the release role
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_ECR_PUSH_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Move latest to the deployed digest
+        env:
+          DIGEST: ${{ needs.image.outputs.digest }}
+        run: |
+          image="$(aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" --image-ids "imageDigest=$DIGEST" --output json)"
+          manifest="$(jq -r '.images[0].imageManifest' <<< "$image")"
+          media="$(jq -r '.images[0].imageManifestMediaType' <<< "$image")"
+          if ! out="$(aws ecr put-image --repository-name "$ECR_REPOSITORY" --image-tag latest \
+              --image-digest "$DIGEST" --image-manifest "$manifest" --image-manifest-media-type "$media" 2>&1)"; then
+            grep -q ImageAlreadyExistsException <<< "$out" || { echo "$out" >&2; exit 1; }
+          fi
+          echo "latest -> $DIGEST"

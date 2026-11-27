@@ -57,7 +57,9 @@ an hour to propagate. Unset it only if the bot is ever meant to serve servers be
 | ------------------ | ---- | -------- | ------- | ----------- |
 | `BOT_MODE`         | both | yes      | —       | `interactions` or `announce`. |
 | `DISCORD_PUBLIC_KEY` | interactions | yes | — | The application's public key (64 hex), from the Developer Portal. Public. |
-| `DISCORD_TOKEN`    | announce | yes  | —       | Bot token. On Lambda it is to come from `passkana`, the owner's vault. |
+| `DISCORD_TOKEN`    | announce | off Lambda | — | Bot token, for local runs. On Lambda it must be unset: the announcer loads it from `passkana`, the owner's vault. |
+| `PASSKANA_PROFILE` | announce | on Lambda | `local` | `prod` loads the token from `passkana`. It must be `prod` on Lambda. |
+| `PASSKANA_URL`     | announce | with `prod` | — | The vault's Function URL, `https://<id>.lambda-url.<region>.on.aws`. Not a secret. |
 | `DISCORD_GUILD_ID` | announce | no   | global  | Guild to register commands in. Set to the CNAYP guild — see above. |
 | `DISCORD_EVENTS_CHANNEL_ID` | announce | no | off | Channel for the daily event announcements. Unset leaves the announcer off. |
 | `STATE_TABLE`      | announce | on Lambda, with a channel | memory | DynamoDB table for the announcer's records. |
@@ -213,17 +215,22 @@ sops exec-env secrets/prod.enc.yaml \
 
 ## Deployment
 
-`.github/workflows/release.yml` pushes the image to the private Amazon ECR repository
-`cnayp-discord-bot` in `us-east-1`. Pushes to `main` publish `:edge` and `:sha-<short>` and deploy
-nothing. A `v*` tag publishes semver tags and `:latest`, then points **both** Lambda functions —
-`cnayp_discord_bot` and `cnayp_discord_bot_announcer` — at the pushed digest, and invokes the
-announcer with `{"action":"register-commands"}`. Cutting a `v*` tag is what puts a release live.
+Pushes to `main` run `ci.yml`: the tests, the linter and an image build that pushes nothing, with no
+AWS credential. A `v*` tag runs `.github/workflows/release.yml`, and cutting one is what puts a
+release live:
+1. **Test:** the tests run first, with no AWS access.
+2. **Push and scan:** the image is pushed to the private Amazon ECR repository `cnayp-discord-bot`
+   in `us-east-1` under the version tag. The release stops if ECR's scan of that digest reports a
+   critical or high finding.
+3. **Deploy:** **both** Lambda functions, `cnayp_discord_bot` and `cnayp_discord_bot_announcer`, are
+   pointed at the scanned digest, and each is checked to run it. The announcer is then invoked with
+   `{"action":"register-commands"}`.
+4. **Tag:** `:latest` moves to the digest.
 
 The functions, the state table, the schedule and the role are Terraform in `personal-infra` (its spec
 §5.24). The workflow authenticates by assuming the IAM role `github-actions-ecr-push-cnayp-discord-bot`
-through GitHub's OIDC provider. Its trust policy admits only `main` and `v*` tags of this repo; it can
-push to that one ECR repository, update those two functions and invoke the announcer, and nothing
-else. **One-time setup by the owner:** store the role's ARN as the repository secret
+through GitHub's OIDC provider. Its trust policy admits only `v*` tags of this repo. It can push to that
+one ECR repository, update those two functions and invoke the announcer, and nothing else. **One-time setup by the owner:** store the role's ARN as the repository secret
 `AWS_ECR_PUSH_ROLE_ARN`, reading it in `personal-infra` with:
 
 ```sh
