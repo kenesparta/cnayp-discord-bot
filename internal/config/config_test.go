@@ -14,6 +14,7 @@ import (
 var every = []string{
 	config.EnvMode, config.EnvLogLevel, config.EnvPublicKey, config.EnvDiscordToken,
 	config.EnvGuildID, config.EnvEventsChannelID, config.EnvStateTable,
+	config.EnvPasskanaProfile, config.EnvPasskanaURL,
 	config.EnvAdapterPort, config.EnvPort, config.EnvLambdaFunction,
 	config.EnvAccessKeyID, config.EnvSecretAccessKey, config.EnvSessionToken, config.EnvRegion,
 }
@@ -53,10 +54,14 @@ func TestLoadInteractionsNeedsOnlyThePublicKey(t *testing.T) {
 	}
 }
 
+// vaultURL is the shape of passkana's Function URL.
+const vaultURL = "https://m45s53drwlncuq3ebhcvs2ws7i0lranh.lambda-url.us-east-1.on.aws/"
+
 func TestLoadAnnounceOnLambda(t *testing.T) {
 	cfg, err := loadWith(t, map[string]string{
 		config.EnvMode:            "announce",
-		config.EnvDiscordToken:    "t0ken",
+		config.EnvPasskanaProfile: "prod",
+		config.EnvPasskanaURL:     vaultURL,
 		config.EnvGuildID:         "123",
 		config.EnvEventsChannelID: "1539531942754517072",
 		config.EnvStateTable:      "cnayp-discord-bot-state",
@@ -73,6 +78,9 @@ func TestLoadAnnounceOnLambda(t *testing.T) {
 	if cfg.StateTable != "cnayp-discord-bot-state" || cfg.Region != "us-east-1" ||
 		cfg.Credentials.SessionToken != "session" || cfg.LogLevel != slog.LevelDebug || cfg.Addr != ":8080" {
 		t.Errorf("cfg = %+v", cfg)
+	}
+	if cfg.DiscordToken != "" || cfg.Passkana == nil || cfg.Passkana.Region() != "us-east-1" {
+		t.Errorf("the token is not to come from passkana: cfg = %+v", cfg)
 	}
 }
 
@@ -102,6 +110,45 @@ func TestLoadRefuses(t *testing.T) {
 			mention: "passkana",
 		},
 		{
+			// A token in a function's environment would win in silence over
+			// the vault, and outlive its rotation there.
+			name:    "a token in the environment on Lambda",
+			env:     announce(map[string]string{config.EnvLambdaFunction: "f"}),
+			mention: config.EnvPasskanaProfile,
+		},
+		{
+			name: "a token beside the prod profile",
+			env: announce(map[string]string{config.EnvPasskanaProfile: "prod", config.EnvPasskanaURL: vaultURL,
+				config.EnvAccessKeyID: "AKID", config.EnvSecretAccessKey: "s"}),
+			mention: config.EnvDiscordToken,
+		},
+		{
+			name:    "the prod profile without the vault's address",
+			env:     map[string]string{config.EnvMode: "announce", config.EnvPasskanaProfile: "prod"},
+			mention: config.EnvPasskanaURL,
+		},
+		{
+			name: "an address that is not the vault's",
+			env: map[string]string{config.EnvMode: "announce", config.EnvPasskanaProfile: "prod",
+				config.EnvPasskanaURL: "https://example.com/"},
+			mention: config.EnvPasskanaURL,
+		},
+		{
+			name:    "an unknown profile",
+			env:     announce(map[string]string{config.EnvPasskanaProfile: "staging"}),
+			mention: config.EnvPasskanaProfile,
+		},
+		{
+			name:    "the prod profile without credentials",
+			env:     map[string]string{config.EnvMode: "announce", config.EnvPasskanaProfile: "prod", config.EnvPasskanaURL: vaultURL},
+			mention: config.EnvAccessKeyID,
+		},
+		{
+			name:    "a table without its region",
+			env:     announce(map[string]string{config.EnvStateTable: "t", config.EnvAccessKeyID: "AKID", config.EnvSecretAccessKey: "s"}),
+			mention: config.EnvRegion,
+		},
+		{
 			// A malformed channel id would otherwise produce a bot that starts
 			// cleanly and fails every announcement against a channel that cannot
 			// exist.
@@ -112,8 +159,11 @@ func TestLoadRefuses(t *testing.T) {
 		{
 			// In memory every cold start would be a first run, seeding silently
 			// and announcing nothing, every day.
-			name:    "announcing on Lambda without a table",
-			env:     announce(map[string]string{config.EnvEventsChannelID: "1", config.EnvLambdaFunction: "f"}),
+			name: "announcing on Lambda without a table",
+			env: map[string]string{
+				config.EnvMode: "announce", config.EnvPasskanaProfile: "prod", config.EnvPasskanaURL: vaultURL,
+				config.EnvEventsChannelID: "1", config.EnvLambdaFunction: "f",
+			},
 			mention: config.EnvStateTable,
 		},
 		{

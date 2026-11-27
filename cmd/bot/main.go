@@ -25,7 +25,14 @@ import (
 	"github.com/kenesparta/cnayp-discord-bot/internal/config"
 	"github.com/kenesparta/cnayp-discord-bot/internal/discord"
 	"github.com/kenesparta/cnayp-discord-bot/internal/events"
+	"github.com/kenesparta/cnayp-discord-bot/internal/passkana"
 	"github.com/kenesparta/cnayp-discord-bot/internal/state"
+)
+
+// The bot's app in passkana's vault.yaml, and the key of its token there.
+const (
+	vaultApp      = "cnayp_discord_bot"
+	vaultTokenKey = "DISCORD_TOKEN"
 )
 
 func main() {
@@ -45,14 +52,16 @@ func run() error {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	slog.SetDefault(logger)
 
-	handler, err := handlerFor(cfg, logger)
-	if err != nil {
-		return err
-	}
-
 	// Lambda sends SIGTERM when it retires an execution environment.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	// Built before the port opens, so that a token passkana does not give
+	// stops the start, and not the first run an hour later.
+	handler, err := handlerFor(ctx, cfg, logger)
+	if err != nil {
+		return err
+	}
 
 	logger.Info("bot listening", "mode", cfg.Mode, "addr", cfg.Addr)
 	return bot.Serve(ctx, cfg.Addr, handler)
@@ -60,7 +69,7 @@ func run() error {
 
 // handlerFor builds what the mode serves, and nothing of the other mode: the
 // interactions function never sees the token, and never serves /events.
-func handlerFor(cfg config.Config, logger *slog.Logger) (http.Handler, error) {
+func handlerFor(ctx context.Context, cfg config.Config, logger *slog.Logger) (http.Handler, error) {
 	switch cfg.Mode {
 	case config.ModeInteractions:
 		handler, err := bot.Interactions(cfg.PublicKey, command.All(), logger)
@@ -69,7 +78,11 @@ func handlerFor(cfg config.Config, logger *slog.Logger) (http.Handler, error) {
 		}
 		return handler, nil
 	case config.ModeAnnounce:
-		client := discord.NewClient(cfg.DiscordToken)
+		token, err := tokenOf(ctx, cfg, logger)
+		if err != nil {
+			return nil, err
+		}
+		client := discord.NewClient(token)
 		var store announce.Store
 		if cfg.StateTable != "" {
 			store = state.NewTable(awsapi.NewDynamoDB(cfg.Region, cfg.Credentials), cfg.StateTable)
@@ -83,4 +96,22 @@ func handlerFor(cfg config.Config, logger *slog.Logger) (http.Handler, error) {
 	default:
 		return nil, fmt.Errorf("mode %q has no handler", cfg.Mode)
 	}
+}
+
+// tokenOf is the announcer's token: loaded from passkana in production, once,
+// with the execution role's credentials, or taken from the environment off
+// Lambda.
+func tokenOf(ctx context.Context, cfg config.Config, logger *slog.Logger) (string, error) {
+	if cfg.Passkana == nil {
+		return cfg.DiscordToken, nil
+	}
+	params, err := passkana.New(*cfg.Passkana, cfg.Credentials, logger).Load(ctx, vaultApp)
+	if err != nil {
+		return "", fmt.Errorf("load the token from passkana: %w", err)
+	}
+	token, err := params.Secure(vaultTokenKey)
+	if err != nil {
+		return "", fmt.Errorf("read the token from passkana: %w", err)
+	}
+	return token, nil
 }

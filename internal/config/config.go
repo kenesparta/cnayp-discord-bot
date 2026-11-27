@@ -17,6 +17,7 @@ import (
 
 	"github.com/kenesparta/cnayp-discord-bot/internal/awsapi"
 	"github.com/kenesparta/cnayp-discord-bot/internal/discord"
+	"github.com/kenesparta/cnayp-discord-bot/internal/passkana"
 )
 
 // Environment variables read by [Load].
@@ -28,6 +29,10 @@ const (
 	EnvGuildID         = "DISCORD_GUILD_ID"
 	EnvEventsChannelID = "DISCORD_EVENTS_CHANNEL_ID"
 	EnvStateTable      = "STATE_TABLE"
+	// The vault's two settings, named as passkana's vault-client names them.
+	// Neither is a secret.
+	EnvPasskanaProfile = "PASSKANA_PROFILE"
+	EnvPasskanaURL     = "PASSKANA_URL"
 )
 
 // Environment variables the platform sets rather than personal-infra.
@@ -70,8 +75,14 @@ type Config struct {
 	// mode only.
 	PublicKey ed25519.PublicKey
 
-	// DiscordToken authenticates the bot's REST calls. Announce mode only.
+	// DiscordToken authenticates the bot's REST calls. Announce mode only, and
+	// only off Lambda: in production it is empty, and Passkana says where the
+	// token is loaded from.
 	DiscordToken string
+	// Passkana is the vault the token is loaded from when PASSKANA_PROFILE is
+	// prod, which it must be on Lambda (personal-infra §5.23, §5.24). Nil when
+	// the token came from the environment.
+	Passkana *passkana.Endpoint
 	// GuildID scopes slash-command registration to a single guild, where new
 	// commands appear immediately. Empty registers them globally instead, which
 	// Discord may take up to an hour to propagate.
@@ -83,7 +94,7 @@ type Config struct {
 	// StateTable is the DynamoDB table holding the announcer's records. Empty
 	// keeps them in memory, which only makes sense off Lambda.
 	StateTable string
-	// Region and Credentials sign the calls to StateTable.
+	// Region is StateTable's. Credentials sign the calls to it and to Passkana.
 	Region      string
 	Credentials awsapi.Credentials
 }
@@ -127,14 +138,8 @@ func load(getenv func(string) string) (Config, error) {
 }
 
 func loadAnnounce(cfg *Config, getenv func(string) string, onLambda bool) error {
-	cfg.DiscordToken = getenv(EnvDiscordToken)
-	if cfg.DiscordToken == "" {
-		if onLambda {
-			// On Lambda the token is to come from passkana (personal-infra
-			// §5.23), whose client is not integrated yet.
-			return fmt.Errorf("%s is empty; on Lambda it is to come from passkana, which is not integrated yet", EnvDiscordToken)
-		}
-		return fmt.Errorf("%s is empty", EnvDiscordToken)
+	if err := loadToken(cfg, getenv, onLambda); err != nil {
+		return err
 	}
 
 	cfg.GuildID = getenv(EnvGuildID)
@@ -149,24 +154,60 @@ func loadAnnounce(cfg *Config, getenv func(string) string, onLambda bool) error 
 	}
 
 	cfg.StateTable = getenv(EnvStateTable)
-	if cfg.StateTable == "" {
+	if cfg.StateTable == "" && onLambda && cfg.EventsChannelID != "" {
 		// In memory, every cold start would be a first run: it would seed
 		// silently and announce nothing, every day, and look healthy doing it.
-		if onLambda && cfg.EventsChannelID != "" {
-			return fmt.Errorf("%s is empty on Lambda: every run would be a first run and announce nothing", EnvStateTable)
-		}
+		return fmt.Errorf("%s is empty on Lambda: every run would be a first run and announce nothing", EnvStateTable)
+	}
+	if cfg.StateTable == "" && cfg.Passkana == nil {
 		return nil
 	}
+
 	cfg.Region = getenv(EnvRegion)
 	cfg.Credentials = awsapi.Credentials{
 		AccessKeyID:     getenv(EnvAccessKeyID),
 		SecretAccessKey: getenv(EnvSecretAccessKey),
 		SessionToken:    getenv(EnvSessionToken),
 	}
-	if cfg.Region == "" || cfg.Credentials.AccessKeyID == "" || cfg.Credentials.SecretAccessKey == "" {
-		return fmt.Errorf("%s is set, so %s, %s and %s must be too", EnvStateTable, EnvRegion, EnvAccessKeyID, EnvSecretAccessKey)
+	if cfg.Credentials.AccessKeyID == "" || cfg.Credentials.SecretAccessKey == "" {
+		return fmt.Errorf("%s and %s must be set: they sign the calls to the state table and to passkana", EnvAccessKeyID, EnvSecretAccessKey)
+	}
+	if cfg.StateTable != "" && cfg.Region == "" {
+		return fmt.Errorf("%s is set, so %s must be too", EnvStateTable, EnvRegion)
 	}
 	return nil
+}
+
+// loadToken decides where the announcer's token comes from, the way
+// passkana's vault-client decides for a Rust service: from passkana when
+// PASSKANA_PROFILE is prod, which it must be on Lambda, and from the
+// environment otherwise. Never from both, so a token left in a function's
+// environment stops the start instead of silently winning.
+func loadToken(cfg *Config, getenv func(string) string, onLambda bool) error {
+	token := getenv(EnvDiscordToken)
+	switch profile := getenv(EnvPasskanaProfile); profile {
+	case "prod":
+		if token != "" {
+			return fmt.Errorf("%s is set and %s is prod: the token comes from passkana alone, so take it out of the environment", EnvDiscordToken, EnvPasskanaProfile)
+		}
+		endpoint, err := passkana.ParseEndpoint(getenv(EnvPasskanaURL))
+		if err != nil {
+			return fmt.Errorf("%s: %w", EnvPasskanaURL, err)
+		}
+		cfg.Passkana = &endpoint
+		return nil
+	case "", "local":
+		if onLambda {
+			return fmt.Errorf("%s is %q on Lambda: the announcer's token comes from passkana, so it must be prod", EnvPasskanaProfile, profile)
+		}
+		if token == "" {
+			return fmt.Errorf("%s is empty", EnvDiscordToken)
+		}
+		cfg.DiscordToken = token
+		return nil
+	default:
+		return fmt.Errorf("%s is %q, want prod or local", EnvPasskanaProfile, profile)
+	}
 }
 
 func firstOf(values ...string) string {
