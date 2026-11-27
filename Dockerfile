@@ -27,4 +27,9 @@ COPY --from=build /out/bot /bot
 # version and the digest together.
 COPY --from=public.ecr.aws/awsguru/aws-lambda-adapter:1.1.0@sha256:17cfd08eff1dfea3f6a9a1e9c65fdac80aa4919b6085e746615530f43f57d2f1 /lambda-adapter /opt/extensions/lambda-adapter
 USER nonroot:nonroot
+# The base's working directory is /home/nonroot, mode 0700 for uid 65532. Lambda
+# runs the image as a sandbox user of its own, which cannot enter it, and the
+# start fails as Runtime.InvalidEntrypoint (ProcessPermissionDenied). The bot
+# reads and writes no file, so it runs from /.
+WORKDIR /
 ENTRYPOINT ["/bot"]
