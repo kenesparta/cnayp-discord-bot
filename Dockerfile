@@ -1,6 +1,9 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.26-alpine AS build
+# Both bases are pinned by the digest of their multi-platform index (personal-
+# infra SEC-11), as the adapter below is: a tag can move to other bytes between
+# two builds of the same commit. Bump each tag and its digest together.
+FROM golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build
 WORKDIR /src
 
 # Dependencies change far less often than source, so resolve them in their own
@@ -17,7 +20,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # distroless/static ships CA certificates and a nonroot user, and nothing else —
 # the bot is a static binary that serves HTTP and dials Discord, the calendars
 # and DynamoDB over TLS.
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=build /out/bot /bot
 # The AWS Lambda Web Adapter, as a Lambda extension (personal-infra AD-18, its
 # §5.21). On Lambda it turns each invocation into an HTTP request to the bot on
