@@ -157,8 +157,7 @@ func TestLoadRefuses(t *testing.T) {
 			mention: config.EnvEventsChannelID,
 		},
 		{
-			// In memory every cold start would be a first run, seeding silently
-			// and announcing nothing, every day.
+			// A cold start must retain the last weekly listing and digest claim.
 			name: "announcing on Lambda without a table",
 			env: map[string]string{
 				config.EnvMode: "announce", config.EnvPasskanaProfile: "prod", config.EnvPasskanaURL: vaultURL,

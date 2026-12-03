@@ -7,12 +7,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 A Discord bot in Go (module `github.com/kenesparta/cnayp-discord-bot`, Go 1.26.5) with **zero external
 dependencies** — the Discord API client, Ed25519 interaction verification, AWS Signature Version 4 and
 a minimal DynamoDB client are implemented in this repo on top of the standard library. It serves two
-slash commands (`/ping`, `/test`) and announces upcoming cloud native events once a day, and it is
+slash commands (`/ping`, `/test`) and announces upcoming cloud native events once a week, and it is
 designed so features are added by growing `internal/`, not by restructuring.
 
 It runs as **two AWS Lambda functions built from one image**, chosen by `BOT_MODE` (personal-infra
 spec §5.24, AD-21): `interactions` answers the slash commands Discord POSTs to its Function URL, and
-`announce` performs the run EventBridge Scheduler invokes daily at 13:00 UTC. Both sit behind the
+`announce` performs the run EventBridge Scheduler invokes on Sundays at 19:00 UTC. Both sit behind the
 Lambda Web Adapter, so the binary is a plain HTTP server. There is no gateway connection.
 
 Keep `go.mod` dependency-free. Adding a third-party module is a deliberate decision, not a default;
@@ -61,8 +61,8 @@ cmd/bot            main(): config → the mode's handler → bot.Serve → exit 
 
 - **`internal/bot`** — `Interactions` serves `POST /` only: it verifies `X-Signature-Ed25519` before
   reading anything, answers PING with PONG, and routes slash commands. `Events` serves `POST /events`
-  only — the Web Adapter's pass-through path, where the schedule's `{"action":"announce"}` and CI's
-  `{"action":"register-commands"}` arrive. `Registrar` publishes the command set.
+  only — the Web Adapter's pass-through path. The schedule sends `announce` with the original
+  `scheduled_at` time. CI sends `register-commands` to publish the command set.
 - **`internal/announce`** — `Announcer.Run` is one run against a `Store`. The schedule is not here.
 - **`internal/state`** — the item design for personal-infra's `cnayp-discord-bot-state` table
   (`calendar#<source>`, `digest#<date>`), documented in `state.go`.
@@ -88,7 +88,7 @@ cmd/bot            main(): config → the mode's handler → bot.Serve → exit 
 - **The announcer saves before it publishes.** `Run` returns an error only while nothing has been
   published (loading or saving the records failed), so a retry repeats nothing; a publishing
   failure is logged, never returned, because a retry would post again what went out.
-- **The record is kept per calendar.** A failed or degraded calendar keeps yesterday's record, so its
+- **The record is kept per calendar.** A failed or degraded calendar keeps its last healthy record, so its
   recovery announces only what is genuinely new; a calendar with no record is seeded silently.
 - **The weekly digest is claimed before it is posted** (`digest#<date>`, a conditional put), because
   the schedule delivers at least once.

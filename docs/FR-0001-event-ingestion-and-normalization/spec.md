@@ -370,52 +370,52 @@ network except `contract_test.go`, which is excluded from `make test` by a build
 
 **Test functions**
 
-| Test function | Description | PRD reference | Assertions |
-| ------------- | ----------- | ------------- | ---------- |
-| `TestFetchSetsAnIdentifyingUserAgent` | Every request carries a descriptive UA | NFR-0004 | Header non-empty, does not contain `Go-http-client`, contains the project URL |
-| `TestFetchRejectsNonJSONContentType` | A 200 serving HTML is a hard error | AC-0006.03 | `*SourceError` with `SOURCE_UNUSABLE`; no decode attempted |
-| `TestFetchRejectsOversizeBody` | Body beyond 8 MB is refused | NFR-0009 | Error, and the reader stops at the ceiling |
-| `TestFetchHonoursContextDeadline` | A slow server does not hang the run | NFR-0009 | Returns before the test deadline with `SOURCE_UNREACHABLE` |
-| `TestFetchMapsStatusToRejected` | Non-2xx is typed | AC-0006.03 | `SOURCE_REJECTED`, status preserved |
-| `TestOCGroupsBuildsTheWindowedQuery` | Window is one day wider on each side | FR-0001 Capabilities | `date_from`/`date_to` are run day ∓ 1 and +6 months, `limit=100`, `sort_direction=asc` |
-| `TestOCGroupsPagesUntilTotal` | Paging is driven by `total` | FR-0001 Capabilities | Two pages requested for `total=150`, offsets 0 and 100 |
-| `TestOCGroupsStopsAtThePageCeiling` | A lying `total` cannot spin forever | FR-0001 Capabilities | At most 10 requests |
-| `TestOCGroupsDeduplicatesAcrossPages` | A record repeated between pages appears once | AC-0004.05 | One entry for the repeated `event_id` |
-| `TestOCGroupsSkipsMalformedRecords` | A record without id, title or start is dropped, not fatal | AC-0006.04 | Remaining records survive; `Skipped` is 1 |
-| `TestOCGroupsBuildsTheCanonicalURL` | URL is composed from community, group and event slugs | AC-0005.04 | Exact expected address |
-| `TestOCGroupsIgnoresPopoverHTML` | The markup blob never reaches an `Event` | §5 Contract A | No field of the decoded event contains `<` |
-| `TestLFEventsParsesEveryDateLayout` | `YYYY/MM/DD`, `YYYY-MM-DD`, `MM/DD/YYYY` | FR-0001 Capabilities | All three parse to the same day |
-| `TestLFEventsKeepsTBADates` | `TBA` is preserved, not invented and not dropped | AC-0003.04 | `DateTBA` true, event present |
-| `TestLFEventsSkipsUnparsableDates` | A junk date drops that record only | AC-0006.04 | Other records survive; `Skipped` is 1 |
-| `TestLFEventsCarriesPlaceAndVirtualFlag` | Place and attendance kind reach the `Event` | AC-0003.03 | City and country present; `KindVirtual` when `location.virtual` |
-| `TestCNCFAsksOnlyForCommunityHostedEvents` | The taxonomy filter is what narrows the listing | FR-0001 Capabilities | Query carries the host term, page size and field list |
-| `TestCNCFUnescapesTitles` | Titles arrive as HTML | FR-0001 Capabilities | `&#8211;` becomes an en dash |
-| `TestCNCFMapsARecordCompletely` | Mapping | AC-0003.03 | Date-only start, city, canonical link, counted as a conference |
-| `TestCNCFSkipsRecordsItCannotUse` | Missing id, title, link or date | AC-0006.04 | The good record survives; `Skipped` is 1 |
-| `TestCNCFStopsAtAShortPage` | Paging | FR-0001 Capabilities | One request for a short page |
-| `TestDedupeMatchesACommunityDayAcrossCalendars` | The real overlap, both spellings | AC-0004.05 | One survivor, and it is the one with a start time |
-| `TestDedupeKeepsSameNamedEventsOnDifferentDaysApart` | Precision of the key | AC-0004.05 | Two survivors |
-| `TestDedupeLeavesOneCalendarAlone` | Same-source pairs are collapsing's business | AC-0004.05 | Both survive |
-| `TestDedupeDoesNotMatchOnAnUnsettledDate` | No date, no match | AC-0003.04 | Both survive |
-| `TestCanonicalTitleReconcilesHowTheCalendarsSpellIt` | The abbreviation rule | AC-0004.05 | Spelled-out and abbreviated forms agree; two cities do not |
-| `TestFilterRemovesCanceledTestAndUnpublished` | The three status filters | AC-0004.03 | None of the three survive |
-| `TestFilterRemovesPastEvents` | Past starts are dropped against the run's captured clock | AC-0004.04 | Only future events survive |
-| `TestCollapseUsesSeriesIDWhenPresent` | Series identifier wins | AC-0004.01 | One survivor from four occurrences |
-| `TestCollapseFallsBackToGroupAndTitle` | Normalized title plus group when no series id | AC-0004.01 | One survivor; case, punctuation and trailing numbering ignored |
-| `TestCollapseKeepsTheEarliestFutureOccurrence` | Which survivor is chosen | AC-0004.01 | The nearest future start |
-| `TestCollapseDoesNotMergeAcrossSources` | Same title in both sources stays two events | AC-0004.05 | Two entries, distinct identities |
-| `TestSanitizeStripsControlAndZeroWidthCharacters` | U+200B, U+00A0 and C0 controls removed | AC-0005.06 | Title contains none of them |
-| `TestTruncateTitleAtWordBoundary` | 120-character budget | AC-0005.03 | Length within budget, ends with an ellipsis, breaks on a space |
-| `TestLocalDayUsesTheEventZone` | An evening event in the Americas keeps its own day | FR-0001 Capabilities | Local day differs from the UTC day for the fixture |
-| `TestLocalDayFallsBackToUTCOnUnknownZone` | Unknown zone degrades, never fails | §3 | Event survives; day computed in UTC |
+| Test function | Description | PRD reference           | Assertions |
+| ------------- | ----------- |-------------------------| ---------- |
+| `TestFetchSetsAnIdentifyingUserAgent` | Every request carries a descriptive UA | NFR-0004                | Header non-empty, does not contain `Go-http-client`, contains the project URL |
+| `TestFetchRejectsNonJSONContentType` | A 200 serving HTML is a hard error | AC-0006.03              | `*SourceError` with `SOURCE_UNUSABLE`; no decode attempted |
+| `TestFetchRejectsOversizeBody` | Body beyond 8 MB is refused | NFR-0009                | Error, and the reader stops at the ceiling |
+| `TestFetchHonoursContextDeadline` | A slow server does not hang the run | NFR-0009                | Returns before the test deadline with `SOURCE_UNREACHABLE` |
+| `TestFetchMapsStatusToRejected` | Non-2xx is typed | AC-0006.03              | `SOURCE_REJECTED`, status preserved |
+| `TestOCGroupsBuildsTheWindowedQuery` | Window is one day wider on each side | FR-0001 Capabilities    | `date_from`/`date_to` are run day ∓ 1 and +6 months, `limit=100`, `sort_direction=asc` |
+| `TestOCGroupsPagesUntilTotal` | Paging is driven by `total` | FR-0001 Capabilities    | Two pages requested for `total=150`, offsets 0 and 100 |
+| `TestOCGroupsStopsAtThePageCeiling` | A lying `total` cannot spin forever | FR-0001 Capabilities    | At most 10 requests |
+| `TestOCGroupsDeduplicatesAcrossPages` | A record repeated between pages appears once | AC-0004.05              | One entry for the repeated `event_id` |
+| `TestOCGroupsSkipsMalformedRecords` | A record without id, title or start is dropped, not fatal | AC-0006.04              | Remaining records survive; `Skipped` is 1 |
+| `TestOCGroupsBuildsTheCanonicalURL` | URL is composed from community, group and event slugs | AC-0005.04              | Exact expected address |
+| `TestOCGroupsIgnoresPopoverHTML` | The markup blob never reaches an `Event` | §5 Contract A           | No field of the decoded event contains `<` |
+| `TestLFEventsParsesEveryDateLayout` | `YYYY/MM/DD`, `YYYY-MM-DD`, `MM/DD/YYYY` | FR-0001 Capabilities    | All three parse to the same day |
+| `TestLFEventsKeepsTBADates` | `TBA` is preserved, not invented and not dropped | AC-0003.04              | `DateTBA` true, event present |
+| `TestLFEventsSkipsUnparsableDates` | A junk date drops that record only | AC-0006.04              | Other records survive; `Skipped` is 1 |
+| `TestLFEventsCarriesPlaceAndVirtualFlag` | Place and attendance kind reach the `Event` | AC-0003.03              | City and country present; `KindVirtual` when `location.virtual` |
+| `TestCNCFAsksOnlyForCommunityHostedEvents` | The taxonomy filter is what narrows the listing | FR-0001 Capabilities    | Query carries the host term, page size and field list |
+| `TestCNCFUnescapesTitles` | Titles arrive as HTML | FR-0001 Capabgilities   | `&#8211;` becomes an en dash |
+| `TestCNCFMapsARecordCompletely` | Mapping | AC-0003.03              | Date-only start, city, canonical link, counted as a conference |
+| `TestCNCFSkipsRecordsItCannotUse` | Missing id, title, link or date | AC-0006.04              | The good record survives; `Skipped` is 1 |
+| `TestCNCFStopsAtAShortPage` | Paging | FR-0001 Capabilities    | One request for a short page |
+| `TestDedupeMatchesACommunityDayAcrossCalendars` | The real overlap, both spellings | AC-0004.05              | One survivor, and it is the one with a start time |
+| `TestDedupeKeepsSameNamedEventsOnDifferentDaysApart` | Precision of the key | AC-0004.05              | Two survivors |
+| `TestDedupeLeavesOneCalendarAlone` | Same-source pairs are collapsing's business | AC-0004.05              | Both survive |
+| `TestDedupeDoesNotMatchOnAnUnsettledDate` | No date, no match | AC-0003.04              | Both survive |
+| `TestCanonicalTitleReconcilesHowTheCalendarsSpellIt` | The abbreviation rule | AC-0004.05              | Spelled-out and abbreviated forms agree; two cities do not |
+| `TestFilterRemovesCanceledTestAndUnpublished` | The three status filters | AC-0004.03              | None of the three survive |
+| `TestFilterRemovesPastEvents` | Past starts are dropped against the run's captured clock | AC-0004.04              | Only future events survive |
+| `TestCollapseUsesSeriesIDWhenPresent` | Series identifier wins | AC-0004.01              | One survivor from four occurrences |
+| `TestCollapseFallsBackToGroupAndTitle` | Normalized title plus group when no series id | AC-0004.01              | One survivor; case, punctuation and trailing numbering ignored |
+| `TestCollapseKeepsTheEarliestFutureOccurrence` | Which survivor is chosen | AC-0004.01              | The nearest future start |
+| `TestCollapseDoesNotMergeAcrossSources` | Same title in both sources stays two events | AC-0004.05              | Two entries, distinct identities |
+| `TestSanitizeStripsControlAndZeroWidthCharacters` | U+200B, U+00A0 and C0 controls removed | AC-0005.06              | Title contains none of them |
+| `TestTruncateTitleAtWordBoundary` | 120-character budget | AC-0005.03              | Length within budget, ends with an ellipsis, breaks on a space |
+| `TestLocalDayUsesTheEventZone` | An evening event in the Americas keeps its own day | FR-0001 Capabilities    | Local day differs from the UTC day for the fixture |
+| `TestLocalDayFallsBackToUTCOnUnknownZone` | Unknown zone degrades, never fails | §3                      | Event survives; day computed in UTC |
 | `TestSetIsSortedByStart` | Ordering of the merged set | AC-0002.02 (supporting) | Monotonic non-decreasing starts |
-| `TestCollectMergesBothSources` | Happy path | FR-0001 Provides | Set contains records from both; two `Health` entries `StatusOK` |
-| `TestCollectTreatsZeroRecordsAsFailure` | The dangerous case | AC-0006.01 | `StatusFailed` with `SOURCE_EMPTY`; contribution discarded; `lastGood` unchanged |
-| `TestCollectTreatsCountBelowFloorAsSuspect` | 30% floor | AC-0006.02 | `StatusDegraded`; contribution discarded |
-| `TestCollectSurvivesOneSourceFailing` | Isolation between sources | AC-0006.03 | The healthy source's events are all present |
-| `TestCollectReturnsEmptyWhenAllSourcesFail` | Total failure | AC-0006.06 | Empty set, both `Health` entries failed, no error that would crash the caller |
+| `TestCollectMergesBothSources` | Happy path | FR-0001 Provides        | Set contains records from both; two `Health` entries `StatusOK` |
+| `TestCollectTreatsZeroRecordsAsFailure` | The dangerous case | AC-0006.01              | `StatusFailed` with `SOURCE_EMPTY`; contribution discarded; `lastGood` unchanged |
+| `TestCollectTreatsCountBelowFloorAsSuspect` | 30% floor | AC-0006.02              | `StatusDegraded`; contribution discarded |
+| `TestCollectSurvivesOneSourceFailing` | Isolation between sources | AC-0006.03              | The healthy source's events are all present |
+| `TestCollectReturnsEmptyWhenAllSourcesFail` | Total failure | AC-0006.06              | Empty set, both `Health` entries failed, no error that would crash the caller |
 | `TestCollectReportsRecordCountsPerSource` | Health is complete enough for the outcome line | AC-0006.05 (supporting) | Counts and skipped counts per source |
-| `TestCollectDoesNotUpdateLastGoodOnFailure` | Guard state integrity | AC-0006.01 | A failed run leaves the floor baseline untouched |
+| `TestCollectDoesNotUpdateLastGoodOnFailure` | Guard state integrity | AC-0006.01              | A failed run leaves the floor baseline untouched |
 
 **Acceptance criteria owned elsewhere.** AC-0001.\*, AC-0002.\*, AC-0003.01, AC-0003.02, AC-0003.05, AC-0004.02,
 AC-0005.01, AC-0005.05, AC-0006.05 (the log line itself), AC-0006.07 and AC-0007.\* are behaviours of the scheduler and

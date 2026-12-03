@@ -22,10 +22,12 @@ type fakeRunner struct {
 	outcome announce.Outcome
 	err     error
 	runs    int
+	slot    time.Time
 }
 
-func (f *fakeRunner) Run(context.Context) (announce.Outcome, error) {
+func (f *fakeRunner) Run(_ context.Context, slot time.Time) (announce.Outcome, error) {
 	f.runs++
+	f.slot = slot
 	return f.outcome, f.err
 }
 
@@ -49,17 +51,30 @@ func postEvent(handler http.Handler, path, body string) *httptest.ResponseRecord
 func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 func TestEventsRunsTheAnnouncer(t *testing.T) {
-	runner := &fakeRunner{outcome: announce.Outcome{Kind: announce.KindDaily, New: 2, Published: 1}}
+	runner := &fakeRunner{outcome: announce.Outcome{Kind: announce.KindWeekly, New: 2, Published: 1}}
 	handler := Events(runner, &fakeRegistrar{}, discardLogger())
 
-	recorder := postEvent(handler, "/events", `{"action":"announce"}`)
+	recorder := postEvent(handler, "/events", `{"action":"announce","scheduled_at":"2026-08-23T19:00:00Z"}`)
 
 	if recorder.Code != http.StatusOK || runner.runs != 1 {
 		t.Fatalf("status = %d after %d runs", recorder.Code, runner.runs)
 	}
+	if want := time.Date(2026, 8, 23, 19, 0, 0, 0, time.UTC); !runner.slot.Equal(want) {
+		t.Errorf("received slot %v, want the original scheduled time %v", runner.slot, want)
+	}
 	var outcome announce.Outcome
 	if err := json.Unmarshal(recorder.Body.Bytes(), &outcome); err != nil || outcome.New != 2 {
 		t.Errorf("outcome = %+v, %v", outcome, err)
+	}
+}
+
+func TestEventsUsesArrivalTimeWithoutAScheduledTime(t *testing.T) {
+	runner := &fakeRunner{}
+	handler := Events(runner, &fakeRegistrar{}, discardLogger())
+	start := time.Now()
+	response := postEvent(handler, "/events", `{"action":"announce"}`)
+	if response.Code != http.StatusOK || runner.slot.Before(start) || runner.slot.After(time.Now()) {
+		t.Errorf("status %d, legacy invocation time %v, want the arrival time", response.Code, runner.slot)
 	}
 }
 
@@ -93,6 +108,9 @@ func TestEventsRefusesWhatItDoesNotKnow(t *testing.T) {
 	}
 	if code := postEvent(handler, "/events", `not json`).Code; code != http.StatusBadRequest {
 		t.Errorf("not JSON: status = %d", code)
+	}
+	if code := postEvent(handler, "/events", `{"action":"announce","scheduled_at":"invalid"}`).Code; code != http.StatusBadRequest {
+		t.Errorf("invalid scheduled time: status = %d", code)
 	}
 	if code := postEvent(handler, "/", `{"action":"announce"}`).Code; code != http.StatusNotFound {
 		t.Errorf("POST /: status = %d, want 404", code)

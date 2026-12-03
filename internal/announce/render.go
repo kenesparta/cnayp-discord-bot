@@ -24,7 +24,7 @@ const (
 	// stands between a busy week and a wall of text.
 	maxMessages = 3
 
-	// deltaLimit bounds the daily message. A calendar that suddenly lists fifty
+	// deltaLimit bounds the new-event list. A calendar that suddenly lists fifty
 	// new events is far more likely to be a backfill upstream than fifty new
 	// meetups.
 	deltaLimit = 10
@@ -44,7 +44,7 @@ const (
 // titles, organizer names and places are never translated: they are reproduced
 // exactly as their organizers wrote them.
 const (
-	headingDaily   = "📅 **Nuevos eventos cloud native** · **New cloud native events**"
+	headingNew     = "📅 **Nuevos eventos cloud native** · **New cloud native events**"
 	headingDigest  = "🗓️ **Esta semana** · **This week**"
 	headingHorizon = "🌎 **En el horizonte** · **On the horizon**"
 	emptyWeek      = "_No hay eventos programados para esta semana._\n_No events are scheduled for this week._"
@@ -57,18 +57,16 @@ const (
 // blockSeparator is the blank line between one event and the next.
 const blockSeparator = "\n\n"
 
-// dailyFlags suppress the push notification: a daily feed that buzzes every
-// phone is a daily feed that gets muted. The message still appears and still
-// marks the channel unread.
-const dailyFlags = discord.FlagSuppressEmbeds | discord.FlagSuppressNotifications
+// newEventFlags keep new listings silent after the digest has notified members.
+const newEventFlags = discord.FlagSuppressEmbeds | discord.FlagSuppressNotifications
 
 // digestFlags notify normally. The weekly digest is the one message worth
 // interrupting someone for, and it is also the heartbeat that says the bot is
 // alive on a week where nothing else was posted.
 const digestFlags = discord.FlagSuppressEmbeds
 
-// renderDaily lays out the events that are new since the previous run.
-func renderDaily(fresh events.Set) []discord.Message {
+// renderNewEvents lays out the events that are new since the previous run.
+func renderNewEvents(fresh events.Set) []discord.Message {
 	if len(fresh) == 0 {
 		return nil
 	}
@@ -79,7 +77,7 @@ func renderDaily(fresh events.Set) []discord.Message {
 		blocks = append(blocks, block(event))
 	}
 
-	return pack(headingDaily, blocks, omitted, dailyFlags)
+	return pack(headingNew, blocks, omitted, newEventFlags)
 }
 
 // renderDigest lays out the coming week, followed by the conferences on the
@@ -281,6 +279,8 @@ func pack(heading string, blocks []string, omitted int, flags discord.MessageFla
 			break
 		}
 		messages = append(messages, discord.Message{Content: current, Flags: flags})
+		// Only the first message of a multi-part digest should notify members.
+		flags |= discord.FlagSuppressNotifications
 		current = block
 	}
 

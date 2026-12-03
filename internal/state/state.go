@@ -102,6 +102,12 @@ func (t *Table) Save(ctx context.Context, source events.Source, record announce.
 	return nil
 }
 
+// DigestClaimed looks up the marker for the scheduled UTC date.
+func (t *Table) DigestClaimed(ctx context.Context, day time.Time) (bool, error) {
+	item, err := t.db.GetItem(ctx, t.name, awsapi.Item{"pk": awsapi.S(digestKey(day))})
+	return item != nil, err
+}
+
 // ClaimDigest writes the day's digest marker if it does not exist yet. Two runs
 // of one day race on the condition, and only one of them wins.
 func (t *Table) ClaimDigest(ctx context.Context, day time.Time) (bool, error) {
@@ -180,6 +186,13 @@ func (m *Memory) Save(_ context.Context, source events.Source, record announce.R
 	defer m.mu.Unlock()
 	m.records[source] = record
 	return nil
+}
+
+// DigestClaimed reports whether the scheduled UTC date already has a marker.
+func (m *Memory) DigestClaimed(_ context.Context, day time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.digests[digestKey(day)], nil
 }
 
 // ClaimDigest reports whether the day's digest is still to go out, and marks it.

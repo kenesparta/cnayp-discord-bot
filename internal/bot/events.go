@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/kenesparta/cnayp-discord-bot/internal/announce"
 )
@@ -19,7 +20,7 @@ const (
 
 // A Runner performs one announcement run. It is [announce.Announcer].
 type Runner interface {
-	Run(ctx context.Context) (announce.Outcome, error)
+	Run(ctx context.Context, scheduledAt time.Time) (announce.Outcome, error)
 }
 
 // A CommandRegistrar publishes the command set. It is [Registrar].
@@ -49,7 +50,8 @@ type eventsHandler struct {
 
 func (h *eventsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var event struct {
-		Action string `json:"action"`
+		Action      string    `json:"action"`
+		ScheduledAt time.Time `json:"scheduled_at"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&event); err != nil {
 		answer(w, http.StatusBadRequest, map[string]string{"error": "the event is not JSON"})
@@ -58,7 +60,12 @@ func (h *eventsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	switch event.Action {
 	case actionAnnounce:
-		outcome, err := h.runner.Run(r.Context())
+		// Older invocations carry only the action. The announcer checks the
+		// current minute for those and the original slot for Scheduler retries.
+		if event.ScheduledAt.IsZero() {
+			event.ScheduledAt = time.Now()
+		}
+		outcome, err := h.runner.Run(r.Context(), event.ScheduledAt)
 		if err != nil {
 			h.logger.Error("announcement run failed before publishing", "error", err)
 			answer(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})

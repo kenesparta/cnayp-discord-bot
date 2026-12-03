@@ -2,6 +2,9 @@
 
 **Complexity:** simple
 
+> The replacement excerpts below record the original policy edit. The current pages describe weekly
+> announcements on Sundays at 19:00 UTC. See `site/privacy.html` and `site/terms.html` for the published wording.
+
 ## 1. Technical summary
 
 **What.** Editing the four published documents — `site/privacy.html`, `site/terms.html`, `site/index.html` and

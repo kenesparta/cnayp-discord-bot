@@ -6,8 +6,7 @@ name: Contract
 
 on:
   schedule:
-    # Shortly before the bot's own daily run, so a drift is known by the time it
-    # would have mattered.
+    # Check the feeds daily so drift can be fixed before Sunday's announcement.
     - cron: "0 12 * * *"
   workflow_dispatch:
 

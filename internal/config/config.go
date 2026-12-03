@@ -155,9 +155,8 @@ func loadAnnounce(cfg *Config, getenv func(string) string, onLambda bool) error 
 
 	cfg.StateTable = getenv(EnvStateTable)
 	if cfg.StateTable == "" && onLambda && cfg.EventsChannelID != "" {
-		// In memory, every cold start would be a first run: it would seed
-		// silently and announce nothing, every day, and look healthy doing it.
-		return fmt.Errorf("%s is empty on Lambda: every run would be a first run and announce nothing", EnvStateTable)
+		// A cold start would lose both the last listing and the digest claim.
+		return fmt.Errorf("%s is empty on Lambda: weekly announcements need durable records", EnvStateTable)
 	}
 	if cfg.StateTable == "" && cfg.Passkana == nil {
 		return nil

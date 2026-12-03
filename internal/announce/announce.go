@@ -1,5 +1,5 @@
 // Package announce posts upcoming cloud native events into one Discord channel,
-// once each time the daily schedule invokes it.
+// every Sunday at 19:00 UTC.
 //
 // It is the layer above internal/events and internal/discord: it decides what a
 // run does, what of it is new, how it reads in Spanish and English, and what to
@@ -7,9 +7,8 @@
 // each calendar listed and how many it returned, goes through a [Store]: on
 // Lambda nothing survives from one run to the next.
 //
-// The schedule is not here. EventBridge Scheduler invokes a run at 13:00 UTC
-// (personal-infra §5.24), and [kindOf] decides from the day whether the run
-// also carries the weekly digest.
+// EventBridge Scheduler supplies the scheduled time so a retry uses the same
+// digest window and DynamoDB claim as the original invocation.
 package announce
 
 import (
@@ -50,6 +49,9 @@ type Store interface {
 	Load(ctx context.Context, sources []events.Source) (map[events.Source]Record, error)
 	// Save replaces one calendar's record.
 	Save(ctx context.Context, source events.Source, record Record) error
+	// DigestClaimed reports whether a previous delivery already claimed this
+	// slot, before a retry can advance the calendar records for next week.
+	DigestClaimed(ctx context.Context, day time.Time) (bool, error)
 	// ClaimDigest records that the weekly digest of day is going out, and
 	// reports false when it already went. It is the guard against the schedule
 	// delivering one run twice, which its at-least-once delivery allows.
@@ -77,9 +79,6 @@ type Announcer struct {
 	channelID string
 	sources   []events.Source
 	logger    *slog.Logger
-	// now is the clock, replaceable so that a run can be exercised at a chosen
-	// instant instead of at whatever time the test happens to run.
-	now func() time.Time
 }
 
 // New returns an announcer posting to channelID. An empty channelID leaves it
@@ -92,12 +91,11 @@ func New(collector Collector, publisher Publisher, store Store, channelID string
 		channelID: channelID,
 		sources:   events.Sources(),
 		logger:    logger,
-		now:       time.Now,
 	}
 }
 
-// Run performs one run: read the calendars, record what they listed, and
-// publish what is new.
+// Run publishes the week's digest and newly listed events for the scheduled
+// Sunday slot. Other slots leave the calendars and their records untouched.
 //
 // The records are saved before anything is published. Run therefore returns an
 // error only while nothing has gone out, when loading or saving them failed:
@@ -105,23 +103,32 @@ func New(collector Collector, publisher Publisher, store Store, channelID string
 // failure while publishing is logged and not returned, because a retry would
 // post again what already went out, and a duplicate is more visible to a
 // reader than a gap.
-func (a *Announcer) Run(ctx context.Context) (Outcome, error) {
-	return a.runAt(ctx, a.now())
-}
-
-func (a *Announcer) runAt(ctx context.Context, now time.Time) (Outcome, error) {
-	outcome := Outcome{Kind: kindOf(now)}
+func (a *Announcer) Run(ctx context.Context, scheduledAt time.Time) (Outcome, error) {
+	outcome := Outcome{Kind: KindWeekly}
 	if a.channelID == "" {
 		a.logger.Info("event announcements are off", "reason", "no announcement channel configured")
 		outcome.Off = true
 		return outcome, nil
 	}
+	slot := weeklySlot(scheduledAt)
+	if !scheduledAt.Truncate(time.Minute).Equal(slot) {
+		a.logger.Info("skipping off-schedule announcement", "next", nextRun(scheduledAt).Format(time.RFC3339))
+		return outcome, nil
+	}
 
+	claimed, err := a.store.DigestClaimed(ctx, slot)
+	if err != nil {
+		return outcome, fmt.Errorf("read the weekly digest marker: %w", err)
+	}
+	if claimed {
+		a.logger.Info("weekly digest already claimed", "next", nextRun(slot).Format(time.RFC3339))
+		return outcome, nil
+	}
 	records, err := a.store.Load(ctx, a.sources)
 	if err != nil {
 		return outcome, fmt.Errorf("load the announcer's records: %w", err)
 	}
-	set, health := a.collector.Collect(ctx, now, floorsOf(records))
+	set, health := a.collector.Collect(ctx, slot, floorsOf(records))
 	healthy := anyHealthy(health)
 	fresh, updates := delta(records, set, health)
 	for _, report := range health {
@@ -136,14 +143,7 @@ func (a *Announcer) runAt(ctx context.Context, now time.Time) (Outcome, error) {
 
 	var messages []discord.Message
 	if healthy {
-		// The digest is computed from the current listing rather than from what
-		// is new, so it publishes on a first run like any other. It is skipped
-		// when every calendar failed, because a week described from nothing is
-		// not a quiet week.
-		if outcome.Kind == KindWeekly && a.claimDigest(ctx, now) {
-			messages = append(messages, renderDigest(set, now)...)
-		}
-		messages = append(messages, renderDaily(fresh)...)
+		messages = a.weeklyMessages(ctx, slot, set, fresh)
 	}
 
 	published, err := a.publish(ctx, messages)
@@ -154,7 +154,7 @@ func (a *Announcer) runAt(ctx context.Context, now time.Time) (Outcome, error) {
 		"events", outcome.Events,
 		"new", outcome.New,
 		"messages", published,
-		"next", nextRun(now).Format(time.RFC3339),
+		"next", nextRun(slot).Format(time.RFC3339),
 	)
 	if err != nil {
 		a.logger.Error("announcement run did not publish everything",
@@ -163,20 +163,18 @@ func (a *Announcer) runAt(ctx context.Context, now time.Time) (Outcome, error) {
 	return outcome, nil
 }
 
-// claimDigest reports whether this run publishes today's digest. A store that
-// cannot answer gets the cautious answer, no: a missing digest is a gap, and a
-// second one a duplicate.
-func (a *Announcer) claimDigest(ctx context.Context, now time.Time) bool {
-	claimed, err := a.store.ClaimDigest(ctx, now)
+// weeklyMessages claims the notification before sending it. New listings have
+// already been saved and can still be delivered silently if the claim fails.
+func (a *Announcer) weeklyMessages(ctx context.Context, slot time.Time, set, fresh events.Set) []discord.Message {
+	claimed, err := a.store.ClaimDigest(ctx, slot)
 	switch {
 	case err != nil:
 		a.logger.Error("could not record the weekly digest, skipping it", "error", err)
-		return false
+		return renderNewEvents(fresh)
 	case !claimed:
-		a.logger.Info("the weekly digest already went out today")
-		return false
+		return nil
 	}
-	return true
+	return append(renderDigest(set, slot), renderNewEvents(fresh)...)
 }
 
 // publish sends the messages in order and stops at the first failure.
@@ -184,7 +182,7 @@ func (a *Announcer) claimDigest(ctx context.Context, now time.Time) bool {
 // There is no retry. A rejected post is almost always a permission that was
 // changed or a channel that was deleted, and retrying that in a loop is the
 // documented way to have an address blocked by Discord's edge. The messages
-// that did go out are counted as published and are not repeated tomorrow: a
+// that did go out are counted as published and are not repeated next week: a
 // duplicate is more visible to a reader than a gap.
 func (a *Announcer) publish(ctx context.Context, messages []discord.Message) (int, error) {
 	for i, message := range messages {

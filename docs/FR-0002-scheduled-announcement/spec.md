@@ -19,23 +19,26 @@ and it never observes the gateway at all.
 > design. On Lambda, EventBridge Scheduler invokes each run; `nextRun` only names the next slot in the run's log line.
 > The seen set became a per-calendar record in DynamoDB (`internal/state`), saved before anything is published, and a
 > failed calendar keeps its record. Spec-0001's amended *Delta detection* paragraph and NFR-0002 are authoritative.
+>
+> **Weekly schedule, 2026-12-03.** EventBridge sends `scheduled_at` with each Sunday 19:00 UTC invocation.
+> The announcer uses that minute to validate the slot and identify the same digest on retries.
 
 **Why the schedule is wall-clock rather than a ticker.** `time.NewTicker(24*time.Hour)` measures elapsed process time.
 The image publishes on every push to the default branch and the container restarts on each deploy, so an elapsed-time
 ticker would drift with deployments and never complete a cycle on a busy week; the monotonic clock it reads also does
-not advance across a host suspend. Computing the next 13:00 UTC from the wall clock makes a restart cost nothing: the
+not advance across a host suspend. Computing the next slot from the wall clock makes a restart cost nothing: the
 next run is at the same instant it would have been, and a slot that passed while the process was down is not replayed.
 That single property is what makes de-duplication cheap enough to keep in memory.
 
 **Why in-memory de-duplication is safe here.** The seen set is seeded silently: the first successful run of a process
 records what is currently listed and announces nothing. A restart therefore cannot re-announce, at the price of missing
-an event that appeared while the process was down — a miss, not a duplicate, and the Monday digest recovers it if it
+an event that appeared while the process was down — a miss, not a duplicate, and the next digest recovers it if it
 falls in that week. That is the trade the PRD chose, and it is what keeps the published claim of no persistent storage
 true.
 
 **Scope**
 
-- **Included:** the wall-clock scheduler; the seen set with silent seeding; the daily delta message; the Monday digest
+- **Included:** the wall-clock scheduler; the seen set with silent seeding; the new-event list; the Sunday digest
   with its seven-day list and horizon block; bilingual rendering with Discord timestamp markup and markdown escaping;
   message chunking to three messages; the create-message endpoint, its allowed-mentions and flags; the announcement
   channel configuration; the single outcome log line; the bot wiring.
@@ -46,22 +49,20 @@ true.
 
 | Rule | Value |
 | ---- | ----- |
-| Run slot | 13:00 UTC daily (08:00 America/Lima, a fixed UTC-5 offset, no DST) |
-| Weekly run | the run whose slot falls on a Monday |
+| Run slot | Sundays at 19:00 UTC (14:00 in America/Lima) |
 | First run of a process | seeds the seen set, announces no delta; the digest still publishes |
 | Delta display cap | 10 events, then an overflow line with the remainder |
 | Messages per run | at most 3 |
 | Digest window | the seven days beginning on the run's day, by each event's own local day |
 | Horizon block | at most 5 conferences within six months, soonest first |
-| Daily notification | suppressed |
-| Digest notification | normal |
+| New-event notification | suppressed |
+| Digest notification | normal for the first message, suppressed for continuations |
 | Mentions | never resolved, on create and on any edit |
 | Overrun | a run that outlasts its next slot skips that slot and logs |
 
-**UX flows.** On a normal day with news the member sees one message headed in Spanish and English, each event with its
-start rendered in the member's own time zone plus a countdown, a place or a virtual marker, the organizing group, and a
-link. On a Monday they see the digest first, then the daily message only if something is new. On a quiet day they see
-nothing. No message ever pings anyone, and only the digest reaches a phone.
+**UX flows.** On Sunday the member sees a bilingual digest of the coming week followed by any newly listed events.
+Each listing includes its link, the place or virtual marker and the organizing group when available. Events with a
+known start time show a local timestamp and countdown. Only the first digest message can trigger a push notification.
 
 **Applicable NFRs**
 
@@ -128,16 +129,16 @@ graph TD
 | Seeding | First successful run records and stays silent | Announce everything on first run | A redeploy is silent instead of posting a hundred events | PRD AC-0001.03 |
 | Overrun | Skip the missed slot, log, wait for the next | Run immediately | A slow upstream cannot cause two runs in a row | PRD AC-0001.07 |
 | Publishing failure | Stop the run on 401/403, log once, never retry | Retry with backoff | A permission mistake stops instead of becoming ten thousand rejected requests, which is the documented way to earn an address-level block | Research r5 §5, §8 |
-| Partial publish | Count the run as successful and keep the seen set updated | Roll back the seen set | The messages that did publish are not repeated tomorrow; the ones that did not are lost. Repetition is the more visible failure | PRD FR-0002 Error handling |
+| Partial publish | Count the run as successful and keep the seen set updated | Roll back the seen set | The messages that did publish are not repeated next week; the ones that did not are lost. Repetition is the more visible failure | PRD FR-0002 Error handling |
 
 ## 4. Component summary
 
 | File path | New/Modified | Purpose | Key responsibilities |
 | --------- | ------------ | ------- | -------------------- |
 | `internal/announce/announce.go` | New | The announcer | Holds the collector, publisher, channel and seen set; `Run` blocks until the context is cancelled; `runOnce` performs one run and emits the single outcome line |
-| `internal/announce/schedule.go` | New | Wall-clock schedule | `nextRun` as a pure function of an instant; the daily/weekly kind of a slot |
+| `internal/announce/schedule.go` | New | Wall-clock schedule | Sunday slot validation and the next scheduled instant |
 | `internal/announce/delta.go` | New | Seen set | Seeds silently on the first successful run; returns what is new; forgets what disappeared; leaves itself untouched when every calendar failed |
-| `internal/announce/render.go` | New | Bilingual rendering | Framing strings; Discord timestamp markup; markdown escaping; the daily message, the digest, the horizon block; chunking to at most three messages under the content limit |
+| `internal/announce/render.go` | New | Bilingual rendering | Framing strings; Discord timestamp markup; markdown escaping; the new-event list, the digest, the horizon block; chunking to at most three messages under the content limit |
 | `internal/discord/rest.go` | Modified | Create message | `CreateMessage(ctx, channelID, Message)` through the existing `do`, so 429 handling and error redaction are inherited |
 | `internal/discord/types.go` | Modified | Message types | `Message`, `AllowedMentions`, `NoMentions`, `FlagSuppressEmbeds`, `FlagSuppressNotifications` |
 | `internal/config/config.go` | Modified | Configuration | `DISCORD_EVENTS_CHANNEL_ID`, optional, digits only when set |
@@ -196,7 +197,7 @@ No database. Two in-memory structures on the `Announcer`.
 that identities which disappear upstream are forgotten. Bounded by the active window, roughly 100 entries. `seeded
 bool` records whether the first successful run has happened.
 
-**Run outcome** — the fields of the single log line: `kind` (daily or weekly), per-calendar `status` and `records`,
+**Run outcome** — the fields of the single log line: `kind` (weekly), per-calendar `status` and `records`,
 `skipped`, `events` after normalization, `delta`, `messages`, `next`. Nothing else may appear in it.
 
 ## 7. Testing strategy
@@ -212,31 +213,31 @@ bool` records whether the first successful run has happened.
 
 | Test function | Description | PRD reference | Assertions |
 | ------------- | ----------- | ------------- | ---------- |
-| `TestNextRunIsTheNextThirteenHundredUTC` | Before, at and after the slot | AC-0001.01 | Always strictly in the future, always 13:00 UTC |
-| `TestNextRunNeverReplaysAMissedSlot` | A process starting at 14:00 waits for tomorrow | AC-0007.02 | Next run is tomorrow's slot |
-| `TestRunKindIsWeeklyOnMonday` | Kind of a slot | AC-0002.01 | Monday is weekly, every other day daily |
+| `TestNextRunIsTheNextSlotInUTC` | Before, at and after the slot | AC-0001.01, AC-0007.02 | Next Sunday at 19:00 UTC strictly after the supplied instant |
+| `TestRunSkipsOffScheduleInvocations` | Outside the scheduled minute | AC-0002.01 | No calendar reads, record changes or posts |
+| `TestRunPublishesTheDigestOncePerSlot` | Repeat delivery | AC-0002.01 | Only one digest per Sunday |
 | `TestDeltaIsEmptyOnTheFirstRun` | Silent seeding | AC-0001.03 | Empty delta, set recorded |
 | `TestDeltaReportsOnlyNewIdentities` | Second run | AC-0001.02 | Exactly the new identity |
 | `TestDeltaIsEmptyWhenNothingChanged` | Idempotence | AC-0001.04 | Empty |
 | `TestDeltaReannouncesAReturningEvent` | Forgetting | FR-0002 Capabilities | Reported new on reappearance |
 | `TestDeltaIgnoresAFailedRun` | Guard integrity | AC-0006.06 | Set unchanged after a run with no healthy calendar |
-| `TestRenderDailyIsBilingual` | Framing | NFR-0011 | Spanish and English present; the title verbatim |
+| `TestRenderNewEventsIsBilingualAndCarriesTheEvent` | Framing | NFR-0011 | Spanish and English present; the title verbatim |
 | `TestRenderUsesDiscordTimestampsForExactStarts` | Reader-local time | AC-0005.04 supporting | `<t:` and `:R>` present for a community event |
 | `TestRenderUsesAPlainRangeForDateOnlyEvents` | No invented clock time | AC-0003.03 | No `<t:` for a conference event; both dates shown |
 | `TestRenderMarksAPlaceholderDate` | TBA | AC-0003.04 | The bilingual marker, no date |
 | `TestRenderEscapesMarkdown` | Hostile titles | AC-0005.02 | Formatting characters escaped; the mention token cannot ping even before allowed mentions |
-| `TestRenderCapsTheDeltaAtTen` | Overflow | AC-0001.05 | Ten events plus an overflow line with the remainder and a link |
+| `TestRenderCapsNewEventsAtTen` | Overflow | AC-0001.05 | Ten events plus an overflow line with the remainder and a link |
 | `TestRenderChunksAtTheContentLimit` | Message limit | AC-0004.02 | No chunk over 2000 characters; at most three; the last carries the overflow line |
 | `TestRenderNamesBothCalendars` | Attribution | AC-0005.05 | Both source names present |
 | `TestRenderDigestListsTheComingSevenDays` | Window | AC-0002.02 | Only events whose local day is in range, in order |
 | `TestRenderDigestSaysSoWhenTheWeekIsEmpty` | Empty week | AC-0002.04 | The bilingual empty line, message still produced |
 | `TestRenderHorizonListsAtMostFiveConferences` | Horizon | AC-0003.01, AC-0003.02 | At most five, soonest first |
 | `TestRenderHorizonIsOmittedWhenEmpty` | Horizon | AC-0003.05 | No horizon heading |
-| `TestRunPublishesNothingOnAQuietDay` | Silence | AC-0001.04 | The publisher was never called |
-| `TestRunSuppressesNotificationsOnTheDaily` | Notification hygiene | AC-0001.06 | Flags carry suppress-notifications |
-| `TestRunDoesNotSuppressNotificationsOnTheDigest` | Notification hygiene | AC-0002.06 | Digest flags carry no suppress-notifications |
-| `TestRunPublishesTheDigestBeforeTheDaily` | Monday order | AC-0002.05 | Digest first, daily second, at most two groups |
-| `TestRunPublishesTheDigestOnAFirstRun` | Seeding does not suppress the digest | AC-0002.03 | Digest published, no daily |
+| `TestRenderNewEventsIsEmptyWhenNothingIsNew` | Silence | AC-0001.04 | Empty delta produces no new-event message |
+| `TestRenderNewEventsAreSilentAfterTheDigest` | Notification hygiene | AC-0001.06 | Flags carry suppress-notifications |
+| `TestRenderStaysWithinTheContentLimit` | Notification hygiene | AC-0002.06 | Only the first page of a multi-part digest notifies |
+| `TestRunPublishesTheDigestBeforeNewEventsOnSunday` | Sunday order | AC-0002.05 | Digest first, new listings second, at most two groups |
+| `TestRunPublishesTheDigestOnAFirstRun` | Seeding does not suppress the digest | AC-0002.03 | Only the digest is published |
 | `TestRunStopsPublishingOnADeniedPost` | Circuit break | FR-0002 Error handling | One call, no retry |
 | `TestRunLogsOneOutcomeLine` | Observability | AC-0006.05 | Exactly one line, carrying kind, counts, delta, messages, next run |
 | `TestRunLogsNoEventText` | Log hygiene | NFR-0006 | No title, place or URL appears in any log record |
@@ -254,15 +255,15 @@ which is exactly the contract FR-0001 provides:
 | IC | Test |
 | -- | ---- |
 | IC-0002.01 | `TestDeltaIsEmptyOnTheFirstRun`, `TestRunPublishesTheDigestOnAFirstRun` |
-| IC-0002.02 | `TestDeltaReportsOnlyNewIdentities`, `TestRunSuppressesNotificationsOnTheDaily` |
-| IC-0002.03 | `TestRunPublishesNothingOnAQuietDay` |
+| IC-0002.02 | `TestDeltaReportsOnlyNewIdentities`, `TestRenderNewEventsAreSilentAfterTheDigest` |
+| IC-0002.03 | `TestRenderNewEventsIsEmptyWhenNothingIsNew` |
 | IC-0002.04 | `TestDeltaReannouncesAReturningEvent` |
 | IC-0002.05 | `TestRenderUsesDiscordTimestampsForExactStarts`, `TestRenderUsesAPlainRangeForDateOnlyEvents` |
 | IC-0002.06 | `TestRenderEscapesMarkdown`, `TestCreateMessageSendsContentFlagsAndAllowedMentions` |
-| IC-0002.07 | `TestRenderDailyIsBilingual` (asserts the link) |
-| IC-0002.08 | `TestRunPublishesTheDigestBeforeTheDaily` |
+| IC-0002.07 | `TestRenderNewEventsIsBilingualAndCarriesTheEvent` (asserts the link) |
+| IC-0002.08 | `TestRunPublishesTheDigestBeforeNewEventsOnSunday` |
 | IC-0002.09 | `TestRenderDigestSaysSoWhenTheWeekIsEmpty` |
 | IC-0002.10 | `TestRenderHorizonListsAtMostFiveConferences`, `TestRenderMarksAPlaceholderDate` |
-| IC-0002.11 | `TestRenderChunksAtTheContentLimit`, `TestRenderCapsTheDeltaAtTen` |
+| IC-0002.11 | `TestRenderChunksAtTheContentLimit`, `TestRenderCapsNewEventsAtTen` |
 | IC-0002.12 | `TestRunPublishesNothingWhenEveryCalendarFailed` |
 | IC-0002.13 | `TestRunPublishesWhenOneCalendarFailed` |

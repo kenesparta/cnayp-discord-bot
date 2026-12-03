@@ -28,10 +28,10 @@ func conference(id string, days int, name string) events.Event {
 	}
 }
 
-func TestRenderDailyIsBilingualAndCarriesTheEvent(t *testing.T) {
+func TestRenderNewEventsIsBilingualAndCarriesTheEvent(t *testing.T) {
 	fresh := events.Set{event(events.SourceCommunity, "a", 3)}
 
-	messages := renderDaily(fresh)
+	messages := renderNewEvents(fresh)
 
 	if len(messages) != 1 {
 		t.Fatalf("rendered %d messages, want 1", len(messages))
@@ -52,15 +52,15 @@ func TestRenderDailyIsBilingualAndCarriesTheEvent(t *testing.T) {
 	}
 }
 
-func TestRenderDailyIsEmptyWhenNothingIsNew(t *testing.T) {
-	// A quiet day is a day with no message at all, not a message saying so.
-	if messages := renderDaily(nil); messages != nil {
+func TestRenderNewEventsIsEmptyWhenNothingIsNew(t *testing.T) {
+	// An empty list adds nothing after the weekly digest.
+	if messages := renderNewEvents(nil); messages != nil {
 		t.Errorf("rendered %d messages for an empty delta, want none", len(messages))
 	}
 }
 
 func TestRenderNamesEveryCalendarItReadsFrom(t *testing.T) {
-	messages := renderDaily(events.Set{event(events.SourceCommunity, "a", 3)})
+	messages := renderNewEvents(events.Set{event(events.SourceCommunity, "a", 3)})
 
 	content := messages[len(messages)-1].Content
 	for _, want := range []string{"CNCF Community Groups", "CNCF Events", "Linux Foundation Events"} {
@@ -76,7 +76,7 @@ func TestRenderUsesDiscordTimestampsForExactStarts(t *testing.T) {
 	fresh := events.Set{event(events.SourceCommunity, "a", 3)}
 	unix := fresh[0].Start.Unix()
 
-	content := renderDaily(fresh)[0].Content
+	content := renderNewEvents(fresh)[0].Content
 
 	if !strings.Contains(content, "<t:") || !strings.Contains(content, ":R>") {
 		t.Errorf("message carries no Discord timestamp:\n%s", content)
@@ -96,7 +96,7 @@ func TestRenderUsesAPlainRangeForDateOnlyEvents(t *testing.T) {
 	// something the source never said.
 	fresh := events.Set{conference("319493", 60, "KubeCon + CloudNativeCon North America")}
 
-	content := renderDaily(fresh)[0].Content
+	content := renderNewEvents(fresh)[0].Content
 
 	if strings.Contains(content, "<t:") {
 		t.Errorf("a date-only event was rendered as an instant:\n%s", content)
@@ -115,7 +115,7 @@ func TestRenderMarksAPlaceholderDate(t *testing.T) {
 		URL:     "https://events.linuxfoundation.org/open-source-forum/",
 	}
 
-	content := renderDaily(events.Set{forum})[0].Content
+	content := renderNewEvents(events.Set{forum})[0].Content
 
 	if !strings.Contains(content, "fecha por confirmar") || !strings.Contains(content, "date TBA") {
 		t.Errorf("message does not mark the missing date:\n%s", content)
@@ -127,7 +127,7 @@ func TestRenderMarksVirtualEventsWithoutAPlace(t *testing.T) {
 	online.Kind = events.KindVirtual
 	online.Place = ""
 
-	content := renderDaily(events.Set{online})[0].Content
+	content := renderNewEvents(events.Set{online})[0].Content
 
 	if !strings.Contains(content, "en línea") || !strings.Contains(content, "online") {
 		t.Errorf("message does not mark an online event:\n%s", content)
@@ -140,7 +140,7 @@ func TestRenderEscapesMarkdown(t *testing.T) {
 	hostile := event(events.SourceCommunity, "a", 3)
 	hostile.Title = "Cloud *Native* _Day_ ~~2026~~ `code` |spoiler|"
 
-	content := renderDaily(events.Set{hostile})[0].Content
+	content := renderNewEvents(events.Set{hostile})[0].Content
 
 	for _, raw := range []string{"*Native*", "_Day_", "~~2026~~", "`code`", "|spoiler|"} {
 		if strings.Contains(content, raw) {
@@ -152,14 +152,14 @@ func TestRenderEscapesMarkdown(t *testing.T) {
 	}
 }
 
-func TestRenderCapsTheDailyAtTen(t *testing.T) {
-	// Fifty new events in a day is a backfill upstream, not fifty new meetups.
+func TestRenderCapsNewEventsAtTen(t *testing.T) {
+	// Fifty new events in one run is a backfill upstream, not fifty new meetups.
 	var fresh events.Set
 	for i := range 15 {
 		fresh = append(fresh, event(events.SourceCommunity, string(rune('a'+i)), i+1))
 	}
 
-	messages := renderDaily(fresh)
+	messages := renderNewEvents(fresh)
 
 	shown := 0
 	for _, message := range messages {
@@ -199,6 +199,9 @@ func TestRenderStaysWithinTheContentLimit(t *testing.T) {
 		t.Fatalf("rendered %d messages; the fixture was meant to overflow one", len(messages))
 	}
 	for i, message := range messages {
+		if silent := message.Flags&discord.FlagSuppressNotifications != 0; silent != (i > 0) {
+			t.Errorf("digest message %d silent = %v, want only the first to notify", i+1, silent)
+		}
 		if length := utf8.RuneCountInString(message.Content); length > contentLimit {
 			t.Errorf("message %d is %d characters, over the %d limit", i, length, contentLimit)
 		}
@@ -247,17 +250,17 @@ func TestRenderDigestSaysSoWhenTheWeekIsEmpty(t *testing.T) {
 	}
 }
 
-func TestRenderDigestNotifiesWhileTheDailyDoesNot(t *testing.T) {
-	daily := renderDaily(events.Set{event(events.SourceCommunity, "a", 3)})
+func TestRenderNewEventsAreSilentAfterTheDigest(t *testing.T) {
+	news := renderNewEvents(events.Set{event(events.SourceCommunity, "a", 3)})
 	digest := renderDigest(events.Set{event(events.SourceCommunity, "a", 3)}, testClock)
 
-	if daily[0].Flags&discord.FlagSuppressNotifications == 0 {
-		t.Error("the daily message would push a notification")
+	if news[0].Flags&discord.FlagSuppressNotifications == 0 {
+		t.Error("the new-event list would push a second notification")
 	}
 	if digest[0].Flags&discord.FlagSuppressNotifications != 0 {
 		t.Error("the weekly digest is silent; it is the one message worth an interruption")
 	}
-	if daily[0].Flags&discord.FlagSuppressEmbeds == 0 {
+	if news[0].Flags&discord.FlagSuppressEmbeds == 0 {
 		t.Error("link previews are not suppressed; ten links would arrive as ten cards")
 	}
 }

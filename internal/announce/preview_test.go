@@ -37,8 +37,8 @@ func TestContractRendersLiveCalendars(t *testing.T) {
 	}
 
 	rendered := map[string][]discord.Message{
-		"digest": renderDigest(set, now),
-		"daily":  renderDaily(set),
+		"digest":     renderDigest(set, now),
+		"new events": renderNewEvents(set),
 	}
 	if len(rendered["digest"]) == 0 {
 		t.Error("no digest was rendered")

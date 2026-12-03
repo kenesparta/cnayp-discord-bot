@@ -174,7 +174,7 @@ func (c *Collector) Collect(ctx context.Context, now time.Time, floors Floors) (
 // The emptiness guard is the important one. Both calendars ignore a query
 // parameter they do not recognise instead of rejecting it, so a renamed filter
 // answers 200 with an empty list, decodes cleanly, and would otherwise be
-// announced as "nothing coming up" every day for a year. Neither calendar
+// announced as "nothing coming up" week after week. Neither calendar
 // legitimately empties, so nothing is the one answer that cannot be true.
 func (c *Collector) read(ctx context.Context, cal calendar, now time.Time, floor int) ([]Event, Health) {
 	source := cal.name()

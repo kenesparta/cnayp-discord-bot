@@ -111,6 +111,10 @@ func (m *memStore) Save(_ context.Context, source events.Source, record Record) 
 	return nil
 }
 
+func (m *memStore) DigestClaimed(_ context.Context, day time.Time) (bool, error) {
+	return m.digests[day.UTC().Format(time.DateOnly)], nil
+}
+
 func (m *memStore) ClaimDigest(_ context.Context, day time.Time) (bool, error) {
 	if m.claimErr != nil {
 		return false, m.claimErr
@@ -148,14 +152,12 @@ func healthy() []events.Health {
 	}
 }
 
-// announcerFor builds an announcer over stubs and an empty store, pinned to the
-// test clock.
+// announcerFor builds an announcer over stubs and an empty store.
 func announcerFor(t *testing.T, collector *stubCollector, publisher *fakePublisher) (*Announcer, *recordingHandler) {
 	t.Helper()
 
 	handler := &recordingHandler{}
 	announcer := New(collector, publisher, newMemStore(), "1539531942754517072", slog.New(handler))
-	announcer.now = func() time.Time { return testClock }
 	return announcer, handler
 }
 
@@ -165,106 +167,68 @@ func storeOf(a *Announcer) *memStore { return a.store.(*memStore) }
 // mustRun performs one run at now and fails the test if it returned an error.
 func mustRun(t *testing.T, a *Announcer, now time.Time) Outcome {
 	t.Helper()
-	outcome, err := a.runAt(t.Context(), now)
+	outcome, err := a.Run(t.Context(), now)
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
 	return outcome
 }
 
-func TestRunPublishesNothingOnAQuietDay(t *testing.T) {
-	// Silence is the design: a day with nothing new is a day with no message.
-	set := events.Set{event(events.SourceCommunity, "a", 3)}
-	collector := &stubCollector{set: set, health: healthy()}
+func TestRunSkipsOffScheduleInvocations(t *testing.T) {
+	collector := &stubCollector{health: healthy()}
 	publisher := &fakePublisher{}
 	announcer, _ := announcerFor(t, collector, publisher)
+	// An off-schedule invoke must return before even reading the store.
+	storeOf(announcer).loadErr = errors.New("unexpected read")
 
-	// The first run seeds; the second finds nothing new.
-	mustRun(t, announcer, testClock)
-	publisher.sent = nil
-	mustRun(t, announcer, testClock)
-
-	if len(publisher.sent) != 0 {
-		t.Errorf("published %d messages on a quiet day, want none", len(publisher.sent))
+	slots := []time.Time{
+		testClock.Add(-6 * time.Hour), // former 13:00 UTC slot on Sunday
+		testClock.Add(-time.Second),
+		testClock.Add(time.Minute),
+	}
+	for day := 1; day < 7; day++ {
+		slots = append(slots, testClock.AddDate(0, 0, day))
+	}
+	for _, slot := range slots {
+		if got := mustRun(t, announcer, slot); got.Published != 0 {
+			t.Errorf("at %v published %d messages", slot, got.Published)
+		}
+	}
+	if collector.calls != 0 || len(publisher.sent) != 0 {
+		t.Fatalf("off-schedule invocations fetched %d times and posted %d messages", collector.calls, len(publisher.sent))
 	}
 }
 
-func TestRunSeedsSilentlyThenAnnouncesWhatIsNew(t *testing.T) {
+func TestRunPublishesTheDigestBeforeNewEventsOnSunday(t *testing.T) {
 	collector := &stubCollector{set: events.Set{event(events.SourceCommunity, "a", 3)}, health: healthy()}
 	publisher := &fakePublisher{}
 	announcer, _ := announcerFor(t, collector, publisher)
 
-	mustRun(t, announcer, testClock)
-	if len(publisher.sent) != 0 {
-		t.Fatalf("the first run published %d messages, want none", len(publisher.sent))
+	previous := testClock.AddDate(0, 0, -7)
+	if seeded := mustRun(t, announcer, previous); seeded.New != 0 || seeded.Published != 1 {
+		t.Fatalf("first run = %+v, want only the digest", seeded)
 	}
-
 	collector.set = append(collector.set, event(events.SourceCommunity, "b", 5))
-	mustRun(t, announcer, testClock)
+	publisher.sent = nil
+	outcome := mustRun(t, announcer, testClock)
 
-	if len(publisher.sent) != 1 {
-		t.Fatalf("published %d messages, want 1", len(publisher.sent))
+	if outcome.Kind != KindWeekly || outcome.New != 1 || len(publisher.sent) != 2 {
+		t.Fatalf("weekly run = %+v, want a digest and one new event", outcome)
 	}
-	content := publisher.sent[0].Content
-	if !strings.Contains(content, "event/b") {
-		t.Errorf("the new event was not announced:\n%s", content)
+	digest, news := publisher.sent[0], publisher.sent[1]
+	if !strings.Contains(digest.Content, "Esta semana") || digest.Flags&discord.FlagSuppressNotifications != 0 {
+		t.Errorf("first message = %+v, want the digest with notifications enabled", digest)
 	}
-	if strings.Contains(content, "event/a") {
-		t.Errorf("an already announced event was announced again:\n%s", content)
+	if !strings.Contains(news.Content, "Nuevos eventos") || !strings.Contains(news.Content, "event/b") ||
+		strings.Contains(news.Content, "event/a") || news.Flags&discord.FlagSuppressNotifications == 0 {
+		t.Errorf("second message = %+v, want only the new listing with notifications suppressed", news)
 	}
 	if publisher.channel != "1539531942754517072" {
 		t.Errorf("published to %q, want the configured channel", publisher.channel)
 	}
 }
 
-func TestRunSuppressesNotificationsOnTheDaily(t *testing.T) {
-	collector := &stubCollector{health: healthy()}
-	publisher := &fakePublisher{}
-	announcer, _ := announcerFor(t, collector, publisher)
-
-	collector.set = events.Set{event(events.SourceCommunity, "a", 3)}
-	mustRun(t, announcer, testClock)
-	collector.set = append(collector.set, event(events.SourceCommunity, "b", 5))
-	mustRun(t, announcer, testClock)
-
-	if publisher.sent[0].Flags&discord.FlagSuppressNotifications == 0 {
-		t.Error("the daily announcement would push a notification to every member")
-	}
-}
-
-func TestRunPublishesTheDigestBeforeTheDailyOnMonday(t *testing.T) {
-	monday := time.Date(2026, 8, 24, 13, 0, 0, 0, time.UTC)
-	if kindOf(monday) != KindWeekly {
-		t.Fatalf("fixture is not the weekly slot")
-	}
-
-	collector := &stubCollector{set: events.Set{event(events.SourceCommunity, "a", 3)}, health: healthy()}
-	publisher := &fakePublisher{}
-	announcer, _ := announcerFor(t, collector, publisher)
-
-	// Seed the day before, so that Monday's run has both a digest and something
-	// new to say. Seeding on the Monday itself would spend its one digest.
-	mustRun(t, announcer, monday.AddDate(0, 0, -1))
-	publisher.sent = nil
-	collector.set = append(collector.set, event(events.SourceCommunity, "b", 4))
-	mustRun(t, announcer, monday)
-
-	if len(publisher.sent) < 2 {
-		t.Fatalf("published %d messages, want the digest and the daily", len(publisher.sent))
-	}
-	if !strings.Contains(publisher.sent[0].Content, "Esta semana") {
-		t.Errorf("the first message is not the digest:\n%s", publisher.sent[0].Content)
-	}
-	last := publisher.sent[len(publisher.sent)-1].Content
-	if !strings.Contains(last, "Nuevos eventos") {
-		t.Errorf("the last message is not the daily announcement:\n%s", last)
-	}
-}
-
 func TestRunPublishesTheDigestOnAFirstRun(t *testing.T) {
-	// Seeding silences the daily message, never the digest: the digest is
-	// computed from the listing, not from what is new.
-	monday := time.Date(2026, 8, 24, 13, 0, 0, 0, time.UTC)
 	collector := &stubCollector{
 		set:    events.Set{event(events.SourceCommunity, "a", 1)},
 		health: healthy(),
@@ -272,7 +236,7 @@ func TestRunPublishesTheDigestOnAFirstRun(t *testing.T) {
 	publisher := &fakePublisher{}
 	announcer, _ := announcerFor(t, collector, publisher)
 
-	mustRun(t, announcer, monday)
+	mustRun(t, announcer, testClock)
 
 	if len(publisher.sent) != 1 {
 		t.Fatalf("published %d messages, want the digest alone", len(publisher.sent))
@@ -292,8 +256,7 @@ func TestRunPublishesNothingWhenEveryCalendarFailed(t *testing.T) {
 	publisher := &fakePublisher{}
 	announcer, _ := announcerFor(t, collector, publisher)
 
-	// Even on a Monday: a week described from nothing is not a quiet week.
-	mustRun(t, announcer, time.Date(2026, 8, 24, 13, 0, 0, 0, time.UTC))
+	mustRun(t, announcer, testClock)
 
 	if len(publisher.sent) != 0 {
 		t.Errorf("published %d messages from a failed run, want none", len(publisher.sent))
@@ -311,12 +274,10 @@ func TestRunPublishesWhenOneCalendarFailed(t *testing.T) {
 	publisher := &fakePublisher{}
 	announcer, _ := announcerFor(t, collector, publisher)
 
-	mustRun(t, announcer, testClock)
+	mustRun(t, announcer, testClock.AddDate(0, 0, -7))
 	collector.set = append(collector.set, event(events.SourceCommunity, "b", 4))
-	mustRun(t, announcer, testClock)
-
-	if len(publisher.sent) != 1 {
-		t.Errorf("published %d messages, want the healthy calendar's news", len(publisher.sent))
+	if got := mustRun(t, announcer, testClock); got.New != 1 || got.Published != 2 {
+		t.Errorf("run = %+v, want the digest and the healthy calendar's news", got)
 	}
 }
 
@@ -331,7 +292,7 @@ func TestRunStopsPublishingOnADeniedPost(t *testing.T) {
 	publisher := &fakePublisher{err: &discord.APIError{StatusCode: 403, Code: 50013, Message: "Missing Permissions"}}
 	announcer, handler := announcerFor(t, collector, publisher)
 
-	mustRun(t, announcer, testClock)
+	mustRun(t, announcer, testClock.AddDate(0, 0, -7))
 	collector.set = set
 	mustRun(t, announcer, testClock)
 
@@ -354,7 +315,7 @@ func TestRunLogsOneOutcomeLineCarryingTheAccounting(t *testing.T) {
 		t.Fatalf("logged %d outcome lines, want exactly 1", got)
 	}
 	logged := handler.text()
-	for _, want := range []string{"kind=", "events=", "new=", "messages=", "next="} {
+	for _, want := range []string{"kind=weekly", "events=", "new=", "messages=", "next=2026-08-30T19:00:00Z"} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("the outcome line is missing %q:\n%s", want, logged)
 		}
@@ -369,7 +330,7 @@ func TestRunLogsNothingAMemberWrote(t *testing.T) {
 	publisher := &fakePublisher{}
 	announcer, handler := announcerFor(t, collector, publisher)
 
-	mustRun(t, announcer, testClock)
+	mustRun(t, announcer, testClock.AddDate(0, 0, -7))
 	collector.set = append(collector.set, event(events.SourceCommunity, "b", 4))
 	mustRun(t, announcer, testClock)
 
@@ -400,7 +361,7 @@ func TestRunHandsTheStoredFloorsToTheCollector(t *testing.T) {
 	collector := &stubCollector{set: events.Set{event(events.SourceCommunity, "a", 3)}, health: healthy()}
 	announcer, _ := announcerFor(t, collector, &fakePublisher{})
 
-	mustRun(t, announcer, testClock)
+	mustRun(t, announcer, testClock.AddDate(0, 0, -7))
 	mustRun(t, announcer, testClock)
 
 	if collector.floors[events.SourceCommunity] != 12 {
@@ -416,51 +377,52 @@ func TestRunRecoversAFailedCalendarWithoutRepeatingIt(t *testing.T) {
 	}
 	publisher := &fakePublisher{}
 	announcer, _ := announcerFor(t, collector, publisher)
-	mustRun(t, announcer, testClock)
+	mustRun(t, announcer, testClock.AddDate(0, 0, -14))
 
-	// A day with the conference calendar down, then the day it recovers.
+	// The conference calendar misses one week before it recovers.
 	collector.set = events.Set{event(events.SourceCommunity, "a", 3)}
 	collector.health = []events.Health{healthy()[0], failed(events.SourceConference)}
-	mustRun(t, announcer, testClock)
+	mustRun(t, announcer, testClock.AddDate(0, 0, -7))
 	collector.set = events.Set{event(events.SourceCommunity, "a", 3), conference}
 	collector.health = healthy()
-	mustRun(t, announcer, testClock)
-
-	if len(publisher.sent) != 0 {
-		t.Errorf("published %d messages, want none: nothing is new", len(publisher.sent))
+	if got := mustRun(t, announcer, testClock); got.New != 0 || got.Published != 1 {
+		t.Errorf("recovery run = %+v, want only the digest", got)
 	}
 }
 
-func TestRunPublishesTheDigestOncePerDay(t *testing.T) {
-	// The schedule delivers at least once, so one Monday can run twice.
-	monday := time.Date(2026, 8, 24, 13, 0, 0, 0, time.UTC)
+func TestRunPublishesTheDigestOncePerSlot(t *testing.T) {
+	// Repeat deliveries carry the same scheduled minute, even after a delay.
 	collector := &stubCollector{set: events.Set{event(events.SourceCommunity, "a", 1)}, health: healthy()}
 	publisher := &fakePublisher{}
 	announcer, _ := announcerFor(t, collector, publisher)
 
-	mustRun(t, announcer, monday)
-	mustRun(t, announcer, monday.Add(time.Minute))
+	mustRun(t, announcer, testClock)
+	// A listing that appears between deliveries belongs in next week's news.
+	collector.set = append(collector.set, event(events.SourceCommunity, "b", 10))
+	mustRun(t, announcer, testClock.Add(59*time.Second))
 
-	if len(publisher.sent) != 1 {
-		t.Errorf("published %d messages, want the digest once", len(publisher.sent))
+	if collector.calls != 1 || len(publisher.sent) != 1 {
+		t.Errorf("collected %d times and published %d messages, want one of each", collector.calls, len(publisher.sent))
 	}
-	mustRun(t, announcer, monday.AddDate(0, 0, 7))
-	if len(publisher.sent) != 2 {
-		t.Errorf("the next Monday's digest was not published")
+	if got := mustRun(t, announcer, testClock.AddDate(0, 0, 7)); got.New != 1 || got.Published != 2 {
+		t.Errorf("next Sunday's run = %+v, want the digest and the new listing", got)
 	}
 }
 
 func TestRunSkipsTheDigestWhenItCannotBeRecorded(t *testing.T) {
-	monday := time.Date(2026, 8, 24, 13, 0, 0, 0, time.UTC)
 	collector := &stubCollector{set: events.Set{event(events.SourceCommunity, "a", 1)}, health: healthy()}
 	publisher := &fakePublisher{}
 	announcer, _ := announcerFor(t, collector, publisher)
+	mustRun(t, announcer, testClock.AddDate(0, 0, -7))
+	publisher.sent = nil
+	collector.set = append(collector.set, event(events.SourceCommunity, "b", 3))
 	storeOf(announcer).claimErr = errors.New("throttled")
 
-	mustRun(t, announcer, monday)
+	mustRun(t, announcer, testClock)
 
-	if len(publisher.sent) != 0 {
-		t.Errorf("published %d messages, want no digest it could not record", len(publisher.sent))
+	if len(publisher.sent) != 1 || publisher.sent[0].Flags&discord.FlagSuppressNotifications == 0 ||
+		!strings.Contains(publisher.sent[0].Content, "event/b") {
+		t.Errorf("sent %+v, want only the silent listing already saved", publisher.sent)
 	}
 }
 
@@ -469,7 +431,7 @@ func TestRunFailsBeforePublishingWhenTheRecordsCannotBeLoaded(t *testing.T) {
 	announcer, _ := announcerFor(t, collector, &fakePublisher{})
 	storeOf(announcer).loadErr = errors.New("unreachable")
 
-	if _, err := announcer.runAt(t.Context(), testClock); err == nil {
+	if _, err := announcer.Run(t.Context(), testClock); err == nil {
 		t.Fatal("the run succeeded without its records")
 	}
 	if collector.calls != 0 {
@@ -480,13 +442,12 @@ func TestRunFailsBeforePublishingWhenTheRecordsCannotBeLoaded(t *testing.T) {
 func TestRunFailsBeforePublishingWhenARecordCannotBeSaved(t *testing.T) {
 	// Saving comes before publishing, so a failure here leaves nothing posted
 	// and the run can be repeated.
-	monday := time.Date(2026, 8, 24, 13, 0, 0, 0, time.UTC)
 	collector := &stubCollector{set: events.Set{event(events.SourceCommunity, "a", 1)}, health: healthy()}
 	publisher := &fakePublisher{}
 	announcer, _ := announcerFor(t, collector, publisher)
 	storeOf(announcer).saveErr = errors.New("throttled")
 
-	if _, err := announcer.runAt(t.Context(), monday); err == nil {
+	if _, err := announcer.Run(t.Context(), testClock); err == nil {
 		t.Fatal("the run succeeded without saving its records")
 	}
 	if len(publisher.sent) != 0 {
@@ -499,10 +460,10 @@ func TestRunDoesNotReturnAPublishingFailure(t *testing.T) {
 	collector := &stubCollector{set: events.Set{event(events.SourceCommunity, "a", 1)}, health: healthy()}
 	publisher := &fakePublisher{err: errors.New("discord is down")}
 	announcer, _ := announcerFor(t, collector, publisher)
-	mustRun(t, announcer, testClock)
+	mustRun(t, announcer, testClock.AddDate(0, 0, -7))
 	collector.set = append(collector.set, event(events.SourceCommunity, "b", 2))
 
-	outcome, err := announcer.runAt(t.Context(), testClock)
+	outcome, err := announcer.Run(t.Context(), testClock)
 
 	if err != nil {
 		t.Errorf("err = %v, want nil", err)

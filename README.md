@@ -3,17 +3,17 @@
 A Discord bot in Go with **no external dependencies** — the Discord API client, AWS request signing,
 a DynamoDB client and the event calendar clients are implemented here on top of the standard library.
 It serves two slash commands — `/ping`, which answers `pong`, and `/test`, an ephemeral deploy smoke
-check — and, once a day, posts upcoming cloud native events into one channel, merged from three
-public calendars: the CNCF community groups, the Kubernetes Community Days, and the Linux
-Foundation's conferences.
+check — and, every Sunday at 19:00 UTC (14:00 in Ayacucho), posts upcoming cloud native events
+into one channel. The events come from three public calendars: the CNCF community groups,
+the Kubernetes Community Days, and the Linux Foundation's conferences.
 
 It runs as two AWS Lambda functions built from one image, chosen by `BOT_MODE`:
 
 - **`interactions`** — Discord delivers each slash command to its Function URL over HTTPS, signed with
   the application's key; the reply goes back in the HTTP response. It holds no secret.
-- **`announce`** — EventBridge Scheduler invokes it daily at 13:00 UTC. It keeps what each calendar
-  listed in a DynamoDB table, so it can tell what is new, and it registers the slash commands when CI
-  asks it to after a release.
+- **`announce`** — EventBridge Scheduler invokes it for the weekly digest. The first digest message
+  notifies members. Any newly listed events follow silently. It keeps each calendar's listing in
+  DynamoDB and registers the slash commands when CI asks it to after a release.
 
 There is no gateway connection: nothing in Lambda holds a WebSocket for days.
 
@@ -61,7 +61,7 @@ an hour to propagate. Unset it only if the bot is ever meant to serve servers be
 | `PASSKANA_PROFILE` | announce | on Lambda | `local` | `prod` loads the token from `passkana`. It must be `prod` on Lambda. |
 | `PASSKANA_URL`     | announce | with `prod` | — | The vault's Function URL, `https://<id>.lambda-url.<region>.on.aws`. Not a secret. |
 | `DISCORD_GUILD_ID` | announce | no   | global  | Guild to register commands in. Set to the CNAYP guild — see above. |
-| `DISCORD_EVENTS_CHANNEL_ID` | announce | no | off | Channel for the daily event announcements. Unset leaves the announcer off. |
+| `DISCORD_EVENTS_CHANNEL_ID` | announce | no | off | Channel for the weekly event announcements. Unset leaves the announcer off. |
 | `STATE_TABLE`      | announce | on Lambda, with a channel | memory | DynamoDB table for the announcer's records. |
 | `LOG_LEVEL`        | both | no       | `info`  | `debug`, `info`, `warn` or `error`. |
 
@@ -75,7 +75,7 @@ cmd/bot/            main(): config, the mode's handler, signals, shutdown
 internal/config/    environment parsing and validation, per mode
 internal/bot/       the two HTTP handlers (interactions, /events) and command registration
 internal/command/   one file per slash command; All() is the registry
-internal/announce/  the daily run: what is new, rendering, publishing
+internal/announce/  the weekly digest, newly listed events, rendering and publishing
 internal/events/    the three public event calendars (no Discord in it)
 internal/state/     the announcer's records: DynamoDB on Lambda, memory locally
 internal/discord/   Discord REST client and interaction signature verification
@@ -185,7 +185,7 @@ so it is recorded here to keep it reviewable:
 
 > A bot for the Cloud Native Ayacucho Community (CNAYP). Shares learning material and documentation,
 > and posts upcoming cloud native events from public CNCF and Linux Foundation calendars into one
-> channel on a daily schedule. Educational and informational use only; it cannot read your messages
+> channel on Sundays at 19:00 UTC. Educational and informational use only; it cannot read your messages
 > and stores no personal information.
 
 The portal is edited by hand and CI cannot see it: after changing the text above, paste it into the

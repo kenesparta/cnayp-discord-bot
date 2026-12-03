@@ -116,6 +116,10 @@ func TestTableClaimsTheDigestOncePerDay(t *testing.T) {
 	table := tableAt(db, clock)
 
 	for i, want := range []bool{true, false} {
+		alreadyClaimed, err := table.DigestClaimed(t.Context(), clock)
+		if err != nil || alreadyClaimed != (i > 0) {
+			t.Fatalf("DigestClaimed before attempt %d = %v, %v, want %v", i+1, alreadyClaimed, err, i > 0)
+		}
 		claimed, err := table.ClaimDigest(t.Context(), clock.Add(time.Duration(i)*time.Minute))
 		if err != nil || claimed != want {
 			t.Errorf("claim %d = %v, %v; want %v", i+1, claimed, err, want)
@@ -135,6 +139,9 @@ func TestTableReportsStoreErrors(t *testing.T) {
 	if err := table.Save(t.Context(), events.SourceCommunity, announce.Record{}); err == nil {
 		t.Error("Save hid a store error")
 	}
+	if _, err := table.DigestClaimed(t.Context(), clock); err == nil {
+		t.Error("DigestClaimed hid a store error")
+	}
 	if _, err := table.ClaimDigest(t.Context(), clock); err == nil {
 		t.Error("ClaimDigest hid a store error")
 	}
@@ -153,5 +160,8 @@ func TestMemoryBehavesLikeTheTable(t *testing.T) {
 	second, _ := memory.ClaimDigest(t.Context(), clock)
 	if !first || second {
 		t.Errorf("claims = %v, %v; want true, false", first, second)
+	}
+	if claimed, err := memory.DigestClaimed(t.Context(), clock); err != nil || !claimed {
+		t.Errorf("DigestClaimed = %v, %v, want true", claimed, err)
 	}
 }

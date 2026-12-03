@@ -26,8 +26,8 @@ a mistyped channel id is otherwise indistinguishable from silence.
 
 ### Phase 2: Deciding what to say
 
-**4. Wall-clock schedule** — Add the pure function that computes the next run instant from a given moment, and the
-rule that decides whether a slot is the weekly one. Both are ordinary functions of their arguments so that the whole
+**4. Wall-clock schedule** — Add the pure function that computes the next Sunday at 19:00 UTC from a given moment, and the
+rule that decides whether an invocation belongs to that slot. Both are ordinary functions of their arguments so that the whole
 schedule can be tested without waiting for anything. See §3 of the spec for why this is not a ticker.
 
 **5. Seen set** — Add the in-memory record of what has already been announced, seeded silently on the first successful
@@ -39,7 +39,7 @@ run, replaced wholesale on each later one, and left untouched by a run in which 
 place in a message, and the two ways a start is rendered: reader-local for the calendar that publishes instants, a
 plain date range for the one that publishes bare dates.
 
-**7. Daily message** — Render the newly listed events, capped, with the overflow line and the attribution that the
+**7. New-event list** — Render the newly listed events, capped, with the overflow line and the attribution that the
 requirement asks for.
 
 **8. Weekly digest** — Render the seven-day list, the line that says the week is empty when it is, and the horizon

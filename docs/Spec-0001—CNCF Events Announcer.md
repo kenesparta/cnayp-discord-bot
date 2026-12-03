@@ -13,17 +13,17 @@
 ## 1. Executive summary
 
 The CNCF Events Announcer is a scheduled capability added to the existing Cloud Native Ayacucho Community (CNAYP)
-Discord bot. Once a day it reads three public listings of upcoming cloud native events — the CNCF community-group
+Discord bot. Every Sunday at 19:00 UTC it reads three public listings of upcoming cloud native events — the CNCF community-group
 calendar, the Linux Foundation's CNCF conference calendar, and the CNCF website's listing of community-run
 Kubernetes Community Days — and publishes what it finds into a single announcements channel, in Spanish and English.
 
 It is written for members of a volunteer community who want to know which meetups, Kubernetes Community Days and
 KubeCon editions are coming up worldwide, without following a dozen calendars themselves. The differentiator is
-restraint: the bot announces each event once, on the day it first appears in the calendar, and adds one weekly digest
-of the coming week. A day with nothing new is a day with no message. Members are never asked to subscribe, and no
+restraint: members receive a digest of the coming week, followed by a silent list of events added since the
+previous run. Only the first digest message triggers a notification. Members are never asked to subscribe, and no
 personal data is involved in any part of the flow.
 
-At a high level, a wall-clock scheduler fires once a day at a fixed hour, both sources are fetched, their records are
+At a high level, a weekly scheduler fires at a fixed hour, the calendars are fetched, their records are
 normalized into a single event shape, filtered and collapsed so a recurring monthly call does not dominate the output,
 compared against what the bot has already announced during its current lifetime, and the difference is rendered into
 at most three Discord messages. The bot keeps nothing on disk, requests no new gateway intents, and does not read the
@@ -49,9 +49,8 @@ channel it posts into.
 
 - One channel, two calendars merged, each event announced exactly once — the fragmentation problem disappears without
   asking anyone to change their habits.
-- Announcing on the day an event is *first listed* turns a static calendar into news, which is what a Discord channel
-  is good at, while a weekly digest preserves the "what is coming up" view a calendar is good at.
-- Collapsing recurring series to their next occurrence, and staying silent on quiet days, is what separates a useful
+- The Sunday digest shows what is coming up and the new-event list highlights additions since the previous run.
+- Collapsing recurring series to their next occurrence, and staying silent between runs, is what separates a useful
   feed from a muted one — and it costs nothing but a rule.
 - The bot already runs, is already trusted with a narrow permission set, and already publishes its data handling in a
   public policy. Adding the announcer inside those constraints — no storage, no message reading, no new intents —
@@ -103,8 +102,7 @@ channel it posts into.
       collapsed into an announced series, or filtered by a stated rule — no event is dropped silently.
 
 - **Protect** the channel from noise so it stays unmuted.
-    - Metric: at most 3 messages per scheduled run, at most 2 runs producing messages on any given day, and 0 posts on
-      a day with no new events.
+    - Metric: one scheduled run per week with at most 3 messages and at most one push notification.
 
 - **Fail loudly** rather than going quietly wrong.
     - Metric: 100% of scheduled runs emit an outcome log line naming the run kind, the per-source record counts and
@@ -116,41 +114,40 @@ channel it posts into.
 
 ## 5. User stories (capabilities)
 
-### US-0001 · Daily announcement of newly listed events
+### US-0001 · Weekly announcement of newly listed events
 
 **As a** community member, **I want** the bot to tell me when a new cloud native event appears on the CNCF calendars,
 **so that** I hear about it as news instead of discovering it the week it happens.
 
 Criteria:
 
-- AC-0001.01 — The daily run fires once every day at 13:00 UTC (08:00 America/Lima, a fixed UTC-5 offset with no DST).
+- AC-0001.01 — The run fires once a week on Sunday at 19:00 UTC (14:00 in America/Lima).
 - AC-0001.02 — A run announces only events that were absent from the previous successful run of the same process and
   are present now.
-- AC-0001.03 — The very first run after the process starts announces nothing; it records the current event set and
-  returns. A restart therefore never re-announces an already-announced event.
-- AC-0001.04 — When the computed set of new events is empty, the run posts no message at all.
+- AC-0001.03 — The first healthy run for a calendar records its current events. Only the digest includes those events.
+- AC-0001.04 — When the set of new events is empty, the digest is the only message group.
 - AC-0001.05 — When the set of new events exceeds 10, the run announces the 10 with the earliest start and appends a
   single line stating how many further events were added, with a link to the source listing.
-- AC-0001.06 — Daily announcement messages are delivered without triggering push or desktop notifications.
+- AC-0001.06 — Newly listed events are delivered without triggering push or desktop notifications.
 - AC-0001.07 — A run that fires while the previous run is still in progress is skipped, and the skip is logged.
 
 ### US-0002 · Weekly digest of the coming week
 
 **As a** community member, **I want** a weekly summary of the events happening in the next seven days, **so that** I
-have a predictable place to look and nothing that was announced mid-week gets lost.
+have a predictable place to look for the coming week's events.
 
 Criteria:
 
-- AC-0002.01 — A digest is published every Monday at 13:00 UTC, in the same run slot as the daily announcement.
+- AC-0002.01 — The weekly digest is published on Sundays at 19:00 UTC.
 - AC-0002.02 — The digest lists every event whose local start day falls within the seven days beginning on the day of
   the run, ordered by start instant, earliest first.
 - AC-0002.03 — The digest is published even when it is the first run after the process starts, and even when the
   week's list is identical to the previous week's, because it is computed only from the current calendars.
 - AC-0002.04 — When the seven-day list is empty, the digest states that no events are scheduled for the week rather
   than being omitted.
-- AC-0002.05 — On a Monday, the digest is published first and the daily announcement of new events follows as a
+- AC-0002.05 — On Sunday, the digest is published first and the list of new events follows as a
   separate message only when that set is non-empty, for a maximum of 2 message groups that day.
-- AC-0002.06 — The digest is delivered with normal notification behaviour.
+- AC-0002.06 — The first digest message is delivered with normal notification behaviour. Continuations are silent.
 
 ### US-0003 · Horizon view of flagship conferences
 
@@ -159,7 +156,7 @@ can plan a talk submission, a trip or a watch party instead of learning about Ku
 
 Criteria:
 
-- AC-0003.01 — The Monday digest ends with a horizon block listing conferences — flagship and community-run alike —
+- AC-0003.01 — The Sunday digest ends with a horizon block listing conferences — flagship and community-run alike —
   starting within the next 6 months.
 - AC-0003.02 — The horizon block lists at most 5 conferences, the soonest first.
 - AC-0003.03 — Each horizon entry shows the conference name, its date range and its city and country, or a virtual
@@ -233,8 +230,8 @@ Criteria:
 - AC-0007.03 — The announcer's background work stops when the bot shuts down, and shutdown waits for an in-flight run
   to finish or be cancelled before the process exits.
 - AC-0007.04 — A gateway reconnect never triggers a run.
-- AC-0007.05 — An event that first appeared upstream while the process was down is not announced by the daily run
-  after a restart; it surfaces in the next weekly digest if it falls within that week.
+- AC-0007.05 — After a restart, the weekly run uses each calendar's stored record to identify newly listed events.
+  A calendar with no record is seeded silently and can still contribute to the weekly digest.
 
 ### US-0008 · Published policies that match the shipped bot
 
@@ -319,7 +316,7 @@ it differently — "KCD Gujarat 2026" against "Kubernetes Community Day Gujarat 
 canonical title, in which the spelled-out form is reduced to its abbreviation, together with the day the event starts.
 Where both exist, the richer record survives: the one with an exact start time, a venue and an organizing group.
 
-*Request discipline.* Each source is fetched at most once per scheduled run, i.e. at most once a day. Every request
+*Request discipline.* Each source is collected once per scheduled weekly run. Every request
 identifies the bot with a descriptive agent string carrying a contact address; the conference source rejects the
 runtime's default agent string outright, so a request without an explicit one fails every time. Every request has a
 timeout, and any response larger than 8 MB is refused.
@@ -374,20 +371,10 @@ upcoming events".
 
 **Capabilities:**
 
-*Scheduling.* The next occurrence of 13:00 UTC (08:00 America/Lima, a fixed UTC-5 offset with no daylight saving) is
-computed from the current wall clock and waited for, then recomputed after every run. It never fires on startup and
-never replays a slot that passed while the process was down. A run whose scheduled instant falls on a Monday is a
-weekly run and also carries the daily behaviour; every other day is a daily run. Only one run executes at a time; a
-trigger arriving while a run is in flight is dropped and logged. The scheduler is owned by the component that starts
-it, stops when that component's context is cancelled, and is waited for before shutdown completes. It does not start
-at all when no announcement channel is configured. It is independent of the gateway connection, so reconnects,
-resumes and session invalidations have no effect on it.
-
-*Amended 2026-11-16 (the move to Lambda, personal-infra AD-21):* the scheduling above is now EventBridge Scheduler's,
-`cron(0 13 * * ? *)` in UTC, invoking the announcer function once per slot; there is no process and no gateway to be
-independent of. The Monday rule is unchanged. The schedule delivers at least once, so the weekly digest is claimed in
-the store before it is posted, and a second run of the same day publishes no second digest. Only one run executes at
-a time because the function's reserved concurrency is 1.
+*Scheduling.* EventBridge Scheduler invokes the announcer on Sundays at 19:00 UTC (14:00 in Ayacucho) using
+`cron(0 19 ? * SUN *)` in `personal-infra`. The invocation carries the original scheduled time, including on retries.
+The announcer skips other slots before it reads the calendars or updates their records. It claims the digest for
+that Sunday before publishing it. The function's reserved concurrency of 1 permits one run at a time.
 
 *Delta detection.* The set of source-qualified identities seen on the last successful run is held in memory only, for
 the lifetime of the process. On the first successful run after the process starts, the identities are recorded and the
@@ -414,7 +401,7 @@ place or a virtual marker, organizing group for community events, and a link. Ev
 platforms the content came from. A run publishes at most 3 messages; content beyond that is replaced by one overflow
 line with a count and a link to the source listing.
 
-*Weekly digest.* On a Monday run, a digest is published first, listing every entry whose local start day falls within
+*Weekly digest.* On the Sunday run, a digest is published first, listing every entry whose local start day falls within
 the seven days beginning on the day of the run, ordered by start instant. When that list is empty the digest says so
 rather than being omitted. The digest closes with a horizon block listing at most 5 conferences — flagship and
 community-run alike — starting within the next six months, soonest first, each with its name, date range and place or virtual marker, and with an
@@ -422,18 +409,16 @@ explicit "date to be announced" marker where the source publishes no confirmed d
 when no conference falls within the horizon. The digest is computed only from the current event set, so it publishes
 even on the first run after a restart.
 
-*Publishing.* Everything is published to the single configured announcement channel. Daily announcements are
-published without triggering push or desktop notifications; the weekly digest is published normally. No message ever
+*Publishing.* Everything is published to the single configured announcement channel. Only the first message of the
+weekly digest triggers push or desktop notifications. Newly listed events follow silently. No message ever
 resolves a mention of any kind, whatever the upstream text contains, and this holds for any later edit of a message
 as well. Exactly one outcome line is logged per run, naming the run kind, each source's status and record count, the
 number of entries after filtering and collapsing, the delta size, the number of messages published and the next
 scheduled run. No event payload, message content, channel content, username or person identifier is ever logged.
 
-**Experience:** The member sees, on a normal day with news, one message headed in Spanish and English announcing the
-newly listed events, each with its date shown in the member's own time zone and a countdown, each linking to its
-official page. On a Monday they additionally see a digest of the week and, below it, a short horizon block of the next
-flagship conferences. On a day with no news they see nothing at all. Nothing in the channel ever pings them, and only
-the Monday digest reaches their phone.
+**Experience:** On Sunday the member sees a bilingual digest of the week and a short horizon block of upcoming
+conferences. Newly listed events follow when available. Each links to its official page, and events with a known
+start time show the member's local time and a countdown.
 
 **Error handling:**
 
@@ -444,19 +429,19 @@ the Monday digest reaches their phone.
   to the existing client's retry ceiling, then abandons the remaining messages.
 - `PUBLISH_PARTIAL` — an earlier message of a group succeeded and a later one failed. The run stops at the failure and
   logs how many of the group were published; the delta record still counts the run as successful, so the published
-  entries are not repeated tomorrow.
+  entries are not repeated on the next run.
 - `CHANNEL_MISSING` — the configured channel does not exist or is not reachable. Logged once; the scheduler keeps
   running and publishes nothing, so the failure is visible in the logs rather than as a crash loop.
 
 **Integration criteria:**
 
 - IC-0002.01 — Given a normalized set from FR-0001 on the first successful run of a process, when the run executes,
-  then the delta is empty, the identities are recorded, and no daily announcement is published.
+  then the delta is empty, the identities are recorded, and only the digest is published.
 - IC-0002.02 — Given a second run whose normalized set from FR-0001 contains one identity absent from the previous
   run, when the run executes, then exactly that identity is announced, in a single message group, without
   notifications.
 - IC-0002.03 — Given a second run whose normalized set from FR-0001 is identical to the previous run's, when the run
-  executes, then no request to publish is made at all.
+  executes, then only the digest is published for that week.
 - IC-0002.04 — Given an identity that disappears from FR-0001's output and reappears in a later run, when the run
   executes, then it is announced again on reappearance.
 - IC-0002.05 — Given a normalized entry from FR-0001 that carries an exact start instant, when it is rendered, then it
@@ -466,12 +451,12 @@ the Monday digest reaches their phone.
   when it is published, then the published message resolves no mention and its layout is unaltered.
 - IC-0002.07 — Given a normalized entry from FR-0001 carrying a canonical address, when it is published, then that
   address appears as the entry's link.
-- IC-0002.08 — Given the normalized set from FR-0001 on a Monday run, when the run executes, then the seven-day digest
-  is published first with normal notification behaviour, followed by the daily announcement only when the delta is
+- IC-0002.08 — Given the normalized set from FR-0001 on a Sunday run, when the run executes, then the seven-day digest
+  is published first with normal notification behaviour on its first message, followed by new listings only when the delta is
   non-empty.
 - IC-0002.09 — Given a normalized set from FR-0001 containing no entry whose local start day falls in the next seven
-  days, when a Monday run executes, then the digest is still published and states that no events are scheduled.
-- IC-0002.10 — Given conference entries from FR-0001 starting within six months, when a Monday run executes, then at
+  days, when a Sunday run executes, then the digest is still published and states that no events are scheduled.
+- IC-0002.10 — Given conference entries from FR-0001 starting within six months, when a Sunday run executes, then at
   most 5 of them appear in the horizon block, soonest first, and one lacking a confirmed date is shown with the
   "date to be announced" marker.
 - IC-0002.11 — Given a delta from FR-0001's output whose rendering would exceed the message cap, when the run
@@ -503,7 +488,7 @@ into one channel, where that content comes from, and that nothing about them is 
 | NFR-0002 | **No personal information stored** (amended 2026-11-16; it read "No persistent storage") — the only state written is the announcer's record: per calendar, the identities of the public events it listed and its last healthy count, and the dates the weekly digest went out. It lives in DynamoDB, expires after five weeks, and holds nothing about any person. |
 | NFR-0003 | **No new platform privileges** — no new gateway intent, no privileged intent, and no permission to read channel history.                                     |
 | NFR-0004 | **Identified outbound requests** — every third-party request carries a descriptive agent string naming the project and a contact address.                    |
-| NFR-0005 | **Polite polling** — at most one fetch per source per scheduled run, i.e. at most one per source per day.                                                     |
+| NFR-0005 | **Polite polling** — collect each calendar once per scheduled weekly run. |
 | NFR-0006 | **Log hygiene** — logs carry run kind, counts, statuses and timings only; never event payloads, message content, channel content, usernames or person IDs.   |
 | NFR-0007 | **No unintended mentions** — every published or edited message declares that no mention is to be resolved.                                                    |
 | NFR-0008 | **Owned concurrency** — background work is owned by its starter, cancelled through the shared context, and waited for before shutdown returns.                |

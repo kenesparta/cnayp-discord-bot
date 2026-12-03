@@ -7,7 +7,7 @@ import (
 	"github.com/kenesparta/cnayp-discord-bot/internal/events"
 )
 
-var testClock = time.Date(2026, 8, 20, 13, 0, 0, 0, time.UTC)
+var testClock = time.Date(2026, 8, 23, 19, 0, 0, 0, time.UTC)
 
 // event builds a normalized event as internal/events would hand it over.
 func event(source events.Source, id string, days int) events.Event {
