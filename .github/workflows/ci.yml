@@ -18,6 +18,7 @@ concurrency:
 
 jobs:
   test:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,6 +44,7 @@ jobs:
           version: v2.12.2
 
   image:
+    timeout-minutes: 25
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,6 +60,7 @@ jobs:
           platforms: linux/amd64
           push: false
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # PRs can reuse main's layers without exporting a separate cache.
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
           provenance: false
           sbom: false
